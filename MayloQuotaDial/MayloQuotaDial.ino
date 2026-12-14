@@ -8,6 +8,8 @@
 #include "Dial.h"
 #include "TouchGesture.h"
 #include "SetupPortal.h"
+#include "IdlePower.h"
+#include "BootSplash.h"
 #include <atomic>
 #include "DFR1221NativeInit.h"
 #include <driver/spi_master.h>
@@ -152,6 +154,8 @@ QuotaCanvas scene;
 SemaphoreHandle_t dataLock;
 Preferences prefs;
 MayloSetupPortal portal;
+IdlePower idlePower;
+bool wakeConsumed=false;
 std::atomic<bool> setupRequested{false}, workerQuiescent{false};
 bool workerStarted=false, portalStarting=false, holdBeforeSetup=false;
 uint8_t providerMask=7;
@@ -214,6 +218,7 @@ void setupSerial(){
    Serial.printf("Pipeline: %s\n",scene.asyncTransfer()?"async double buffer":"synchronous");
    Serial.printf("Touch events: swipe %lu / lock %lu / unlock %lu / %s\n",(unsigned long)swipes,(unsigned long)locks,(unsigned long)unlocks,paused?"locked":"unlocked");
    Serial.printf("Setup: %s / selected providers %u / opens %lu\n",portal.active()?"active":portalStarting?"starting":"inactive",(unsigned)Dial::providerCount(providerMask),(unsigned long)portalOpens);
+   Serial.printf("Display power: %s / idle %lu s\n",idlePower.sleeping?"sleeping":"awake",(unsigned long)((millis()-idlePower.lastInteraction)/1000u));
    settingsLine="";continue;
   }
   if(settingsLine=="clear"){
@@ -321,11 +326,11 @@ void setup(){
  pinMode(TOUCH_RESET,OUTPUT);digitalWrite(TOUCH_RESET,LOW);delay(10);digitalWrite(TOUCH_RESET,HIGH);delay(60);
  pinMode(TOUCH_IRQ,INPUT_PULLUP);Wire.begin(7,8,100000);Wire.setTimeOut(12);
  runningDisplay=scene.begin(50000000);
- if(runningDisplay){scene.fillScreen(0);scene.flush();analogWrite(BACKLIGHT,155);}
+ if(runningDisplay){BootSplash::draw(scene);scene.flush();analogWrite(BACKLIGHT,155);delay(1050);}
  dataLock=xSemaphoreCreateMutex();
  if(configured&&dataLock)workerStarted=(xTaskCreatePinnedToCore(quotaWorker,"quota",10000,nullptr,1,nullptr,0)==pdPASS);
  if(!Dial::faceEnabled(current,providerMask))current=Dial::nextFace(current,1,providerMask);
- shownSince=millis();
+ shownSince=millis();idlePower.start(shownSince);
 }
 // Write only validated preferences to device NVS; never return or log secrets.
 bool savePortalChanges(const MayloSetupPortal::Changes& c,void*) {
@@ -387,6 +392,7 @@ void showSetupScreen(){
  }
  scene.flush();
 }
+void wakeDisplay(uint32_t now){if(idlePower.interact(now)){analogWrite(BACKLIGHT,155);shownSince=now;settledStart=true;lastFrame=0;}}
 void loop(){
  setupSerial();
  if(!runningDisplay){delay(80);return;}
@@ -396,7 +402,9 @@ void loop(){
   touchCheck=now;
   bool finger=false;int x=0,y=0;
   if(readTouch(finger,x,y)){
-   auto event=gesture.sample(finger,x,y,now);
+   if(finger){if(idlePower.sleeping){wakeDisplay(now);wakeConsumed=true;gesture=TouchGesture{};}else idlePower.interact(now);}
+   else if(wakeConsumed){wakeConsumed=false;gesture=TouchGesture{};}
+   auto event=wakeConsumed?TouchGesture::None:gesture.sample(finger,x,y,now);
    if(event==TouchGesture::Started&&!slideActive&&!portalStarting&&!portal.active()){
     // Do not rotate away while a finger is deciding whether to lock or swipe.
     shownSince=now;settledStart=true;
@@ -410,9 +418,9 @@ void loop(){
    }
    if(event==TouchGesture::OpenSetup&&!slideActive&&!portal.active()&&!portalStarting){
     if(gesture.holdSent)paused=holdBeforeSetup;
-    setupRequested.store(true);portalStarting=true;portalStartTime=now;lastSetupDraw=0;
+    idlePower.interact(now);setupRequested.store(true);portalStarting=true;portalStartTime=now;lastSetupDraw=0;
    }
-   if((event==TouchGesture::Next||event==TouchGesture::Previous)&&!paused&&!slideActive&&!portalStarting&&!portal.active()&&Dial::providerCount(providerMask)>=2){
+   if((event==TouchGesture::Next||event==TouchGesture::Previous)&&!slideActive&&!portalStarting&&!portal.active()&&Dial::providerCount(providerMask)>=2){
     slideDirection=event==TouchGesture::Next?1:-1;
     slideTarget=Dial::nextFace(current,slideDirection,providerMask);
     swipes++;
@@ -440,6 +448,8 @@ void loop(){
    delay(5);return;
   }
  }
+ if(idlePower.poll(now,gesture.down||portalStarting||portal.active()||slideActive))analogWrite(BACKLIGHT,0);
+ if(idlePower.sleeping){delay(20);return;}
  bool single=Dial::providerCount(providerMask)==1;
  unsigned screenDwell=faceDwell(current);
  if(!paused&&!single&&!gesture.down&&!slideActive&&now-shownSince>=screenDwell){
@@ -481,8 +491,8 @@ void loop(){
   unsigned a=micros();
   if(slideActive){
    if(!slidePrepared){
-    render(current,Dial::progressDuration,true,true,false);scene.captureSlide(0);
-    render(slideTarget,Dial::progressDuration,true,true,false);scene.captureSlide(1);
+    render(current,Dial::progressDuration,true,true,paused);scene.captureSlide(0);
+    render(slideTarget,Dial::progressDuration,true,true,paused);scene.captureSlide(1);
     slidePrepared=true;slideStarted=millis();now=slideStarted;
    }
    float f=Dial::ease(float(now-slideStarted)/slideDuration);

@@ -14,9 +14,11 @@ Demo mode works offline. Live mode reads an optional private LAN relay, which pu
 | --- | --- |
 | Quick tap or swipe left | Next enabled face |
 | Swipe right | Previous enabled face |
-| Hold for about 3 seconds, then release | Lock or unlock the current face |
+| Hold for about 3 seconds, then release | Pause or resume automatic rotation; manual navigation remains available |
 | Hold continuously for 10 seconds | Open Wi-Fi setup |
 | Hold for about 3 seconds while setup is open | Close setup without saving |
+
+After **10 minutes without touch**, only the backlight turns off. The next tap wakes the screen without changing faces. The local connection and quota polling continue while the backlight is off. When automatic rotation is locked, tapping or swiping still changes faces and the lock remains active.
 
 The dial refreshes readings from the local relay every 30 seconds when connected. Upstream provider sampling is cached separately; displaying the same reading does not consume model quota. Enable any combination of Gemini, Claude, and OpenAI in setup. With one provider, it stays on that face; with two or more, the overview joins the rotation. Each face's wait can be set independently to 3–60 seconds, defaulting to 5 / 5 / 5 / 8 seconds in Gemini / Claude / OpenAI / Overview order. Hidden faces keep their saved timings.
 
@@ -29,7 +31,7 @@ The dial refreshes readings from the local relay every 30 seconds when connected
 
 ![Mock of the on-device setup portal; no actual device data](docs/setup-preview.svg)
 
-**Verification:** The integrated timing build booted on DFR1221 hardware, connected to Wi-Fi, received quota data, and registered swipe/tap navigation. Host tests cover portal security and save/cancel behavior. Joining the setup AP and saving settings from a phone have not yet been verified end-to-end on hardware; the image above is a mock.
+**Verification:** The prior autosleep build booted on DFR1221 hardware, connected to Wi-Fi, and received live quota data. Tap/swipe navigation was verified on-device. Host tests cover portal security/save/cancel, the 10-minute idle boundary and wake state, and the default and optional-label splash. Waiting a full 10 minutes and then waking a physical unit, seeing the new splash on the panel, and joining the setup AP from a phone to save settings have not yet been verified end-to-end. The setup image above is a mock.
 
 The temporary AP is separate from your home network. It takes only Wi-Fi settings and a private local relay token, never a provider password or API key. Provider links open official sites on an internet-connected device.
 
@@ -57,6 +59,16 @@ Target: **DFR1221** with a 360×360 ST77916 QSPI panel, capacitive touch, 16 MB 
 
 Upload only to a confirmed DFR1221 using the same board options. Do not flash preview files or another board. The build step above does not access USB.
 
+## Optional local boot label
+
+The splash displays the project name by default and no personal label. To add a short local label, create `MayloQuotaDial/LocalBrand.h` with a definition like this, then rebuild:
+
+```cpp
+#define MAYLO_BOOT_LABEL "YOUR LABEL"
+```
+
+Keep it short and use plain ASCII for the small display. The file is ignored by Git. Do not commit your personal label; omit the file or set an empty label to remove it.
+
 ## Live data (optional)
 
 The display and relay can run without any remote model calls. The relay uses already authorized local tools for supported usage queries. Make sure those tools are on your shell's PATH.
@@ -70,6 +82,6 @@ Optional environment setting: `MAYLO_OPENCLAW_AGENT` can select an installed loc
 
 ## Development
 
-Run `python3 relay/test_relay.py` for feed and authorization tests, and `tools/test_ui.sh` for host-side gesture, selection and setup portal tests. Run `tools/render_preview.sh` to regenerate the face images and animation from the firmware renderer. The preview inputs are fixed, fictional demo values. It never opens a network connection or accesses a configured account.
+Run `python3 relay/test_relay.py` for feed and authorization tests, and `tools/test_ui.sh` for host-side gesture, idle power, boot splash, selection and setup portal tests. Run `tools/render_preview.sh` to regenerate the face images and animation from the firmware renderer. The preview inputs are fixed, fictional demo values. It never opens a network connection or accesses a configured account.
 
 Original project code and documentation are under the [MIT License](LICENSE). Separately obtained dependencies are not covered by that grant; see [third-party notices](THIRD_PARTY_NOTICES.md). This is an independent project, not affiliated with DFRobot or the featured AI providers.
