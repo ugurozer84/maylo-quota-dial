@@ -1,0 +1,8 @@
+{
+  "bind": "<MAC_PRIVATE_IPV4>",
+  "allow": ["<WATCH_PRIVATE_IPV4>/32"],
+  "port": 8776,
+  "token": "<GENERATE_LOCALLY_WITH_SETUP_TOOL>",
+  "claude_source": "cli",
+  "openclaw_agent": ""
+}
