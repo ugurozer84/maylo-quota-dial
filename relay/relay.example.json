@@ -4,5 +4,6 @@
   "port": 8776,
   "token": "<GENERATE_LOCALLY_WITH_SETUP_TOOL>",
   "claude_source": "cli",
-  "openclaw_agent": ""
+  "openclaw_agent": "",
+  "google_usage_command": []
 }

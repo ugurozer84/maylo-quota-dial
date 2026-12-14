@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="760" viewBox="0 0 960 760" role="img" aria-labelledby="title desc">
+ <title id="title">Maylo Wi-Fi setup preview</title>
+ <desc id="desc">A stylized mock-up of the local Maylo configuration portal. No actual settings or credentials are shown.</desc>
+ <defs>
+  <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#071311"/><stop offset="1" stop-color="#142825"/></linearGradient>
+  <linearGradient id="hero" x2="1" y2="1"><stop stop-color="#163833"/><stop offset="1" stop-color="#112623"/></linearGradient>
+ </defs>
+ <rect width="960" height="760" rx="26" fill="url(#bg)"/>
+ <g font-family="system-ui,sans-serif">
+  <text x="45" y="38" fill="#9bcbb6" font-size="12" letter-spacing="2">MAYLO QUOTA DIAL · MOCK ONLY · NO DEVICE DATA</text>
+  <rect x="45" y="55" width="540" height="126" rx="20" fill="url(#hero)" stroke="#34564e"/>
+  <text x="69" y="87" fill="#85f4cf" font-weight="700" letter-spacing="2" font-size="12">LOCAL DEVICE SETUP</text>
+  <text x="69" y="131" fill="#e9faf2" font-weight="750" font-size="36">Maylo Quota Dial</text>
+  <text x="69" y="159" fill="#a9c5bc" font-size="15">Connect the dial to Wi-Fi and your private quota relay.</text>
+  <rect x="45" y="195" width="540" height="145" rx="17" fill="#0e201d" stroke="#27413c"/>
+  <text x="69" y="226" fill="#e9faf2" font-weight="700" font-size="16">01 · Wi-Fi</text>
+  <rect x="69" y="240" width="488" height="34" rx="8" fill="#0a1715" stroke="#406058"/>
+  <text x="82" y="262" fill="#9ebcb2" font-size="14">Keep saved network</text>
+  <rect x="69" y="284" width="488" height="34" rx="8" fill="#0a1715" stroke="#406058"/>
+  <text x="82" y="306" fill="#9ebcb2" font-size="14">No saved password shown</text>
+  <rect x="45" y="353" width="540" height="46" rx="14" fill="#0e201d" stroke="#27413c"/>
+  <text x="69" y="382" fill="#e9faf2" font-weight="700" font-size="15">› 02 · Backup Wi-Fi · optional</text>
+  <rect x="45" y="410" width="540" height="46" rx="14" fill="#0e201d" stroke="#27413c"/>
+  <text x="69" y="439" fill="#e9faf2" font-weight="700" font-size="15">› 03 · Private quota relay</text>
+  <rect x="45" y="467" width="540" height="123" rx="14" fill="#0e201d" stroke="#27413c"/>
+  <text x="69" y="495" fill="#e9faf2" font-weight="700" font-size="15">04 · Providers on the dial</text>
+  <text x="69" y="521" fill="#a9c5bc" font-size="13">Choose at least one. The overview needs two or more.</text>
+  <g font-size="14" font-weight="700" fill="#e9faf2">
+   <rect x="69" y="535" width="145" height="34" rx="9" fill="#16382f" stroke="#91b3fc"/><text x="82" y="557">Gemini</text><text x="188" y="557" fill="#89efc5">✓</text>
+   <rect x="223" y="535" width="145" height="34" rx="9" fill="#102925" stroke="#f0a584"/><text x="236" y="557">Claude</text><rect x="338" y="545" width="13" height="13" rx="3" fill="none" stroke="#a9c5bc"/>
+   <rect x="377" y="535" width="180" height="34" rx="9" fill="#16382f" stroke="#83eac1"/><text x="390" y="557">OpenAI</text><text x="530" y="557" fill="#89efc5">✓</text>
+  </g>
+  <rect x="45" y="603" width="540" height="84" rx="14" fill="#0e201d" stroke="#27413c"/>
+  <text x="69" y="630" fill="#e9faf2" font-weight="700" font-size="15">05 · Time on each face</text>
+  <g font-size="13" fill="#c9e3da">
+   <rect x="69" y="641" width="108" height="29" rx="7" fill="#0a1916" stroke="#37564e"/><text x="77" y="660">Gemini · 5 s</text>
+   <rect x="189" y="641" width="108" height="29" rx="7" fill="#0a1916" stroke="#37564e"/><text x="197" y="660">Claude · 5 s</text>
+   <rect x="309" y="641" width="108" height="29" rx="7" fill="#0a1916" stroke="#37564e"/><text x="317" y="660">OpenAI · 5 s</text>
+   <rect x="429" y="641" width="128" height="29" rx="7" fill="#0a1916" stroke="#37564e"/><text x="437" y="660">Overview · 8 s</text>
+  </g>
+  <rect x="45" y="700" width="142" height="40" rx="20" fill="#89efc5"/>
+  <text x="63" y="725" fill="#062518" font-weight="750" font-size="15">Save settings</text>
+  <rect x="198" y="700" width="170" height="40" rx="20" fill="#192b29"/>
+  <text x="217" y="725" fill="#d2e8df" font-weight="700" font-size="14">Exit without saving</text>
+  <rect x="611" y="55" width="302" height="343" rx="20" fill="#0e201d" stroke="#27413c"/>
+  <text x="637" y="91" fill="#e9faf2" font-weight="700" font-size="18">Provider connections</text>
+  <text x="637" y="119" fill="#a9c5bc" font-size="13">Official links only · no provider sign-in here</text>
+  <g font-size="14" fill="#e9faf2">
+   <rect x="637" y="145" width="250" height="54" rx="10" fill="#112722" stroke="#91b3fc"/><text x="653" y="169" font-weight="700">Gemini · Google AI Ultra</text><text x="653" y="187" fill="#a9c5bc" font-size="12">OpenClaw monthly allowance</text>
+   <rect x="637" y="212" width="250" height="54" rx="10" fill="#112722" stroke="#f0a584"/><text x="653" y="236" font-weight="700">Claude · Usage settings</text><text x="653" y="254" fill="#a9c5bc" font-size="12">Usage in your Claude account</text>
+   <rect x="637" y="279" width="250" height="54" rx="10" fill="#112722" stroke="#83eac1"/><text x="653" y="303" font-weight="700">OpenAI · Codex usage</text><text x="653" y="321" fill="#a9c5bc" font-size="12">Allowance in your ChatGPT account</text>
+  </g>
+  <text x="637" y="363" fill="#a9c5bc" font-size="13">Open links on an internet-connected device.</text>
+  <text x="637" y="383" fill="#a9c5bc" font-size="13">The private setup network closes in 5 minutes.</text>
+ </g>
+</svg>

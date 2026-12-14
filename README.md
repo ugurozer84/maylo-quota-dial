@@ -1,12 +1,37 @@
 # Maylo Quota Dial
 
-A compact desk dashboard for the **DFRobot DFR1221** 1.85-inch round ESP32-S3 touch display. It shows Gemini, Claude, and OpenAI/Codex quota windows, plus a combined at-a-glance overview. The firmware rotates automatically; tap to advance, double-tap to hold or resume. A dual-framebuffer pipeline overlaps rendering and display transfer, measured at approximately 29–30 FPS during animations on tested DFR1221 hardware.
+A compact desk dashboard for the **DFRobot DFR1221** 1.85-inch round ESP32-S3 touch display. It shows Gemini, Claude, and OpenAI/Codex quota windows, plus a combined at-a-glance overview. The firmware rotates among the providers you choose. A dual-framebuffer pipeline overlaps drawing and display transfers.
 
 ![The four 360×360 quota faces, all using illustrative demo values](docs/faces.png)
 
-[Watch the mock-data animation](docs/rotation.gif) · [Türkçe kurulum](docs/README.tr.md)
+[Watch the mock-data animation](docs/rotation.gif) · [Provider selection preview](docs/provider-selection.png) · [Türkçe kurulum](docs/README.tr.md)
 
 Demo mode works offline. Live mode reads an optional private LAN relay, which publishes only quota percentages, window labels and reset countdowns. Missing provider data stays blank rather than defaulting to zero. Providers report different limits; for example, an OpenAI Codex subscription limit is not OpenAI API spend. Do not use this as a billing meter.
+
+## Touch controls
+
+| Gesture | Behavior |
+| --- | --- |
+| Quick tap or swipe left | Next enabled face |
+| Swipe right | Previous enabled face |
+| Hold for about 3 seconds, then release | Lock or unlock the current face |
+| Hold continuously for 10 seconds | Open Wi-Fi setup |
+| Hold for about 3 seconds while setup is open | Close setup without saving |
+
+The dial refreshes readings from the local relay every 30 seconds when connected. Upstream provider sampling is cached separately; displaying the same reading does not consume model quota. Enable any combination of Gemini, Claude, and OpenAI in setup. With one provider, it stays on that face; with two or more, the overview joins the rotation. Each face's wait can be set independently to 3–60 seconds, defaulting to 5 / 5 / 5 / 8 seconds in Gemini / Claude / OpenAI / Overview order. Hidden faces keep their saved timings.
+
+## Wi-Fi setup on the dial
+
+1. Hold the display for 10 seconds. It shows a temporary Wi-Fi name, WPA2 password and local address.
+2. Join the displayed network from your phone or computer, then open the address shown on the dial in your browser.
+3. Enter a 2.4 GHz Wi-Fi network and optional backup, the local relay address/token (if needed), provider selection, and timings. Blank fields keep existing Wi-Fi or relay settings; when replacing a Wi-Fi network, supply its password or explicitly mark it open.
+4. Save and reconnect the phone to its usual network. The portal closes automatically after five minutes; cancel or holding the display for three seconds also closes it.
+
+![Mock of the on-device setup portal; no actual device data](docs/setup-preview.svg)
+
+**Verification:** The integrated timing build booted on DFR1221 hardware, connected to Wi-Fi, received quota data, and registered swipe/tap navigation. Host tests cover portal security and save/cancel behavior. Joining the setup AP and saving settings from a phone have not yet been verified end-to-end on hardware; the image above is a mock.
+
+The temporary AP is separate from your home network. It takes only Wi-Fi settings and a private local relay token, never a provider password or API key. Provider links open official sites on an internet-connected device.
 
 ## Hardware build
 
@@ -38,13 +63,13 @@ The display and relay can run without any remote model calls. The relay uses alr
 
 1. On the relay host, initialize an isolated config with `python3 relay/setup_local.py --init`. It generates a random local access token in a private file. The example config is documentation only.
 2. Run `python3 relay/quota_relay.py --check` to see which providers are available, then run `python3 relay/quota_relay.py` to start the relay.
-3. Once the firmware is loaded, connect the confirmed DFR1221 via USB on macOS. Run `python3 relay/setup_local.py --provision CONFIRMED_USB_PORT`. It checks the device response and prompts for Wi-Fi without echoing passwords. To add a fallback 2.4 GHz network after primary setup, run the same tool with `--backup CONFIRMED_USB_PORT`.
+3. Use [Wi-Fi setup on the dial](#wi-fi-setup-on-the-dial). For USB fallback on macOS, run `python3 relay/setup_local.py --provision CONFIRMED_USB_PORT`; use `--backup` separately for a fallback network. The tool confirms it is talking to a DFR1221 and does not echo passwords.
 4. Use only on a trusted private LAN, ideally allowing only the display’s reserved IP. The LAN HTTP link is not encrypted; do not expose it outside your LAN.
 
-Optional environment setting: `MAYLO_OPENCLAW_AGENT` can select an installed local agent; otherwise the normal default agent is used. The relay reads Codex from OpenClaw and Claude from CodexBar. The Gemini face reads only the Google AI Ultra pilot monthly allowance returned by OpenClaw. The Gemini Apps and Antigravity meters are distinct and are not substituted. Provider sessions can expire or omit usage; missing values stay unavailable.
+Optional environment setting: `MAYLO_OPENCLAW_AGENT` can select an installed local agent; otherwise the normal default agent is used. The relay reads Codex from OpenClaw and Claude from CodexBar. The Gemini face renders one ring/bar for the [Google AI Ultra pilot monthly allowance](https://docs.openclaw.ai/providers/google-ai-ultra-plan#check-your-allowance) returned by OpenClaw. The installed OpenClaw needs the Google monthly usage hook; the official [2026.12.12-beta.3 release](https://github.com/openclaw/openclaw/releases/tag/v2026.12.12-beta.3) includes it. The relay first reads standard OpenClaw status. If that omits Google, its optional `google_usage_command` local config entry can name an installed read-only adapter (empty by default). Use an argv array with an absolute executable path; the relay does not pass it through a shell. The adapter should query the official source with its own authorized local session and print only JSON of the form `{"present":true,"available":true,"remainingPercent":40,"resetAt":"2030-01-01T08:00:00Z"}` (illustrative values). Do not put OAuth tokens in an argument or print them. No machine-specific helper or data is bundled. The Gemini Apps and Antigravity meters are distinct and are not substituted. Provider sessions can expire or omit usage; missing values stay unavailable.
 
 ## Development
 
-Run `python3 relay/test_relay.py` for the relay’s feed and authorization tests. Run `tools/render_preview.sh` to regenerate every visual from the same renderer used by the firmware. The preview inputs are fixed, fictional demo values. It never opens a network connection or accesses a configured account.
+Run `python3 relay/test_relay.py` for feed and authorization tests, and `tools/test_ui.sh` for host-side gesture, selection and setup portal tests. Run `tools/render_preview.sh` to regenerate the face images and animation from the firmware renderer. The preview inputs are fixed, fictional demo values. It never opens a network connection or accesses a configured account.
 
 Original project code and documentation are under the [MIT License](LICENSE). Separately obtained dependencies are not covered by that grant; see [third-party notices](THIRD_PARTY_NOTICES.md). This is an independent project, not affiliated with DFRobot or the featured AI providers.

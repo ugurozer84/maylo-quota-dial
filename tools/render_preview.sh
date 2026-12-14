@@ -12,3 +12,5 @@ ffmpeg -hide_banner -loglevel error -y -i "$scratch/poster0.ppm" -i "$scratch/po
   -i "$scratch/poster2.ppm" -i "$scratch/poster3.ppm" \
   -filter_complex 'xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0' \
   -map_metadata -1 -frames:v 1 "$root/docs/faces.png"
+ffmpeg -hide_banner -loglevel error -y -i "$scratch/selected-two.ppm" -i "$scratch/selected-one.ppm" \
+  -filter_complex 'hstack=inputs=2' -map_metadata -1 -frames:v 1 "$root/docs/provider-selection.png"

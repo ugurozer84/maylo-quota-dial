@@ -6,6 +6,9 @@
 #include <Wire.h>
 #include <esp_heap_caps.h>
 #include "Dial.h"
+#include "TouchGesture.h"
+#include "SetupPortal.h"
+#include <atomic>
 #include "DFR1221NativeInit.h"
 #include <driver/spi_master.h>
 #include <esp_lcd_panel_io.h>
@@ -23,6 +26,7 @@ class QuotaCanvas : public Arduino_Canvas {
  uint16_t* dma=nullptr;
  uint8_t* radiusMap=nullptr;
  uint16_t* spareFrame=nullptr;
+ uint16_t* slideFrames[2]={nullptr,nullptr};
  QueueHandle_t frameQueue=nullptr;
  SemaphoreHandle_t frameFree=nullptr;
  volatile uint32_t transferUs=0;
@@ -84,7 +88,26 @@ class QuotaCanvas : public Arduino_Canvas {
    if(frameQueue){vQueueDelete(frameQueue);frameQueue=nullptr;}
    if(frameFree){vSemaphoreDelete(frameFree);frameFree=nullptr;}
   }
+  for(auto& ptr:slideFrames)ptr=static_cast<uint16_t*>(heap_caps_aligned_alloc(16,360u*360u*2u,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
   return true;
+ }
+ bool slideReady()const{return slideFrames[0]&&slideFrames[1];}
+ void captureSlide(int index){if(slideReady()&&index>=0&&index<2)memcpy(slideFrames[index],_framebuffer,360u*360u*2u);}
+ void slideFrame(unsigned distance,int direction){
+  if(!slideReady())return;
+  int dx=min(360u,distance);
+  for(int y=0;y<360;y++){
+   uint16_t* out=_framebuffer+y*360;
+   const uint16_t* a=slideFrames[0]+y*360;
+   const uint16_t* b=slideFrames[1]+y*360;
+   if(direction>0){
+    memcpy(out,a+dx,(360-dx)*sizeof(uint16_t));
+    memcpy(out+360-dx,b,dx*sizeof(uint16_t));
+   }else{
+    memcpy(out,b+360-dx,dx*sizeof(uint16_t));
+    memcpy(out+dx,a,(360-dx)*sizeof(uint16_t));
+   }
+  }
  }
  // One pass across PSRAM instead of dozens of overlapping filled circles.
  void radialBackground(uint32_t edge,uint32_t inner,float alpha){
@@ -103,7 +126,7 @@ class QuotaCanvas : public Arduino_Canvas {
   _framebuffer=spareFrame;spareFrame=finished;
   const uint16_t* submitted=finished;
   if(xQueueSend(frameQueue,&submitted,0)!=pdTRUE){
-   _framebuffer=finished;spareFrame=nullptr;xSemaphoreGive(frameFree);
+   uint16_t* nextDraw=_framebuffer;_framebuffer=finished;spareFrame=nextDraw;xSemaphoreGive(frameFree);
    Serial.println("DFR1221 frame queue failed");return;
   }
  }
@@ -128,13 +151,27 @@ class QuotaCanvas : public Arduino_Canvas {
 QuotaCanvas scene;
 SemaphoreHandle_t dataLock;
 Preferences prefs;
+MayloSetupPortal portal;
+std::atomic<bool> setupRequested{false}, workerQuiescent{false};
+bool workerStarted=false, portalStarting=false, holdBeforeSetup=false;
+uint8_t providerMask=7;
+uint16_t dwellSec[4]={5,5,5,8};
+unsigned faceDwell(unsigned face){return unsigned(dwellSec[face<4?face:0])*1000u;}
+uint32_t portalStartTime=0, lastSetupDraw=0;
+uint32_t portalOpens=0;
 struct Snapshot { Dial::Reading readings[3]; uint32_t received=0; bool fetched=false; } latest;
 String ssid, password, ssid2, password2, settingsLine;
 IPAddress relay;
 uint16_t relayPort=8776;
 char token[97]="";
 bool configured=false, runningDisplay=false, overlong=false, paused=false, restartQueued=false;
-unsigned lastTap=0, shownSince=0, lastFrame=0, current=0;
+unsigned shownSince=0, lastFrame=0, current=0;
+TouchGesture gesture;
+bool settledStart=false, slideActive=false, slidePrepared=false;
+unsigned slideStarted=0, slideTarget=0;
+int slideDirection=1;
+constexpr unsigned slideDuration=620;
+uint32_t swipes=0, locks=0, unlocks=0;
 uint32_t drawUs=0,flushUs=0,framePeriodUs=0,prevAnimUs=0;
 
 bool privateIP(IPAddress a){
@@ -147,6 +184,8 @@ bool tokenOk(const char* s){
 }
 bool loadConfig(){
  if(!prefs.begin("quota-dial",true))return false;
+ providerMask=prefs.getUChar("providers",7)&7;if(!providerMask)providerMask=7;
+ for(unsigned i=0;i<4;i++){char key[9];snprintf(key,sizeof key,"dwell%u",i);uint16_t n=prefs.getUShort(key,i==3?8:5);dwellSec[i]=(n>=3&&n<=60)?n:(i==3?8:5);}
  ssid=prefs.getString("ssid","");
  password=prefs.getString("pass","");
  ssid2=prefs.getString("ssid2",""); password2=prefs.getString("pass2","");
@@ -173,6 +212,8 @@ void setupSerial(){
    Serial.printf("WiFi: %s / backup %s / data %s\n", WiFi.status()==WL_CONNECTED?"connected":"offline",ssid2.length()?"saved":"not saved",latest.fetched?"received":"waiting");
    Serial.printf("Animation perf: draw %lu us / flush %lu us / period %lu us\n", (unsigned long)drawUs,(unsigned long)flushUs,(unsigned long)framePeriodUs);
    Serial.printf("Pipeline: %s\n",scene.asyncTransfer()?"async double buffer":"synchronous");
+   Serial.printf("Touch events: swipe %lu / lock %lu / unlock %lu / %s\n",(unsigned long)swipes,(unsigned long)locks,(unsigned long)unlocks,paused?"locked":"unlocked");
+   Serial.printf("Setup: %s / selected providers %u / opens %lu\n",portal.active()?"active":portalStarting?"starting":"inactive",(unsigned)Dial::providerCount(providerMask),(unsigned long)portalOpens);
    settingsLine="";continue;
   }
   if(settingsLine=="clear"){
@@ -205,10 +246,13 @@ void setupSerial(){
  }
  if(restartQueued){Serial.flush();delay(150);ESP.restart();}
 }
-bool readTouch(){
- Wire.beginTransmission(0x15); Wire.write(0x02);
- if(Wire.endTransmission(false)!=0 || Wire.requestFrom(uint8_t(0x15),uint8_t(1))!=1)return false;
- return (Wire.read()&0x0F)!=0;
+bool readTouch(bool& contact,int& x,int& y){
+ Wire.beginTransmission(0x15);Wire.write(0x02);
+ if(Wire.endTransmission(false)!=0 || Wire.requestFrom(uint8_t(0x15),uint8_t(5))!=5)return false;
+ uint8_t n=Wire.read(),xh=Wire.read(),xl=Wire.read(),yh=Wire.read(),yl=Wire.read();
+ contact=(n&0x0F)!=0;x=((xh&0x0F)<<8)|xl;y=((yh&0x0F)<<8)|yl;
+ if(contact&&(x>=360||y>=360))return false;
+ return true;
 }
 void metric(JsonVariantConst j,Dial::Metric& m){
  m=Dial::Metric{};
@@ -226,6 +270,13 @@ void quotaWorker(void*){
  WiFi.begin(ssid.c_str(),password.c_str());
  unsigned next=0,attempt=millis();
  for(;;){
+  if(setupRequested.load()){
+   workerQuiescent.store(true);
+   while(setupRequested.load())vTaskDelay(pdMS_TO_TICKS(50));
+   workerQuiescent.store(false);
+   WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(false);WiFi.persistent(false);
+   alternate=false;wasConnected=false;next=0;attempt=millis();WiFi.begin(ssid.c_str(),password.c_str());
+  }
   bool connected=WiFi.status()==WL_CONNECTED;
   if(connected&&!wasConnected){next=0;}
   if(!connected&&wasConnected){attempt=millis();}
@@ -246,15 +297,13 @@ void quotaWorker(void*){
      JsonDocument doc;
      if(!deserializeJson(doc,http.getString())&&doc["version"]==1){
       Snapshot s; const char* names[]={"gemini","claude","openai"};
-      bool any=false;
       for(int i=0;i<3;i++){
        auto item=doc[names[i]].as<JsonObjectConst>();
        metric(item["first"],s.readings[i].first);metric(item["second"],s.readings[i].second);
-       if(s.readings[i].first.pct>=0||s.readings[i].second.pct>=0)any=true;
       }
       s.received=millis();s.fetched=true;
       if(xSemaphoreTake(dataLock,pdMS_TO_TICKS(100))==pdTRUE){latest=s;xSemaphoreGive(dataLock);}
-      next=millis()+(any?210000:60000);
+      next=millis()+30000;
      }
     }
     http.end();
@@ -274,61 +323,178 @@ void setup(){
  runningDisplay=scene.begin(50000000);
  if(runningDisplay){scene.fillScreen(0);scene.flush();analogWrite(BACKLIGHT,155);}
  dataLock=xSemaphoreCreateMutex();
- if(configured&&dataLock)xTaskCreatePinnedToCore(quotaWorker,"quota",10000,nullptr,1,nullptr,0);
+ if(configured&&dataLock)workerStarted=(xTaskCreatePinnedToCore(quotaWorker,"quota",10000,nullptr,1,nullptr,0)==pdPASS);
+ if(!Dial::faceEnabled(current,providerMask))current=Dial::nextFace(current,1,providerMask);
  shownSince=millis();
+}
+// Write only validated preferences to device NVS; never return or log secrets.
+bool savePortalChanges(const MayloSetupPortal::Changes& c,void*) {
+ if(c.providerMask<1||c.providerMask>7)return false;
+ for(auto seconds:c.dwellSec)if(seconds<3||seconds>60)return false;
+ String net=ssid,pw=password,alt=ssid2,altPw=password2,ip=relay.toString(),key=String(token);
+ uint16_t port=relayPort;
+ bool networkChange=c.primary.ssid.length()||c.primary.pass.length()||c.primary.markOpen||
+  c.backup.ssid.length()||c.backup.pass.length()||c.backup.markOpen||c.clearBackup||
+  c.relayHost.length()||c.relayPort||c.relayToken.length();
+ if(c.primary.ssid.length())net=c.primary.ssid;
+ if(c.primary.markOpen)pw="";else if(c.primary.pass.length())pw=c.primary.pass;
+ if(c.clearBackup){alt="";altPw="";}
+ else {
+  if(c.backup.ssid.length())alt=c.backup.ssid;
+  if(c.backup.markOpen)altPw="";else if(c.backup.pass.length())altPw=c.backup.pass;
+ }
+ if(c.relayHost.length())ip=c.relayHost;
+ if(c.relayPort)port=c.relayPort;
+ if(c.relayToken.length())key=c.relayToken;
+ IPAddress addr;
+ if(networkChange&&(!net.length()||net.length()>32||pw.length()>64||alt.length()>32||altPw.length()>64||
+  !addr.fromString(ip)||!privateIP(addr)||!port||!tokenOk(key.c_str())))return false;
+ if(!prefs.begin("quota-dial",false))return false;
+ auto put=[&](const char* k,const String& v){return v.length()?prefs.putString(k,v)>0:!prefs.isKey(k)||prefs.remove(k);};
+ bool ok=true;
+ if(networkChange){
+  ok=put("ssid",net)&&put("pass",pw)&&put("ssid2",alt)&&put("pass2",altPw)&&
+    put("relay",ip)&&prefs.putUShort("port",port)==sizeof(uint16_t)&&put("token",key);
+ }
+ if(ok)ok=prefs.putUChar("providers",c.providerMask)==sizeof(uint8_t);
+ for(unsigned i=0;ok&&i<4;i++){char key[9];snprintf(key,sizeof key,"dwell%u",i);ok=prefs.putUShort(key,c.dwellSec[i])==sizeof(uint16_t);}
+ prefs.end();
+ return ok;
+}
+void showSetupScreen(){
+ scene.radialBackground(0x061218,0x153d45,1.f);
+ auto ink=Dial::c565(0xecf8f4),soft=Dial::c565(0x89b8b8),accent=Dial::c565(0x46dfbe);
+ Dial::centered(scene,"MAYLO SETUP",180,43,2,2,ink);
+ // Wi-Fi signal mark with three arcs, distinct from the quota rings.
+ Dial::arc(scene,180,89,16,Dial::pi*1.17f,Dial::pi*.66f,2,0x46dfbe,0x46dfbe);
+ Dial::arc(scene,180,89,10,Dial::pi*1.17f,Dial::pi*.66f,2,0x46dfbe,0x46dfbe);
+ scene.fillCircle(180,89,2,accent);
+ if(!portal.active()){
+  Dial::centered(scene,"STARTING WIFI",180,140,2,2,ink);
+  Dial::centered(scene,"PLEASE WAIT",180,177,1,2,soft);
+ }else{
+  Dial::centered(scene,"WIFI NETWORK",180,107,1,2,soft);
+  Dial::centered(scene,portal.ssid(),180,122,1,2,ink);
+  Dial::centered(scene,"PASSWORD",180,149,1,2,soft);
+  Dial::centered(scene,portal.passphrase(),180,165,2,2,accent);
+  Dial::centered(scene,"OPEN IN BROWSER",180,204,1,2,soft);
+  String address=portal.address().toString();
+  Dial::centered(scene,address.c_str(),180,219,2,2,ink);
+  unsigned seconds=portal.secondsLeft();char timer[28];
+  snprintf(timer,sizeof timer,"%uM %02uS LEFT",seconds/60,seconds%60);
+  Dial::centered(scene,timer,180,255,1,2,soft);
+  Dial::centered(scene,"HOLD 3S TO EXIT",180,281,1,2,soft);
+ }
+ scene.flush();
 }
 void loop(){
  setupSerial();
  if(!runningDisplay){delay(80);return;}
  uint32_t now=millis();
- static uint32_t touchCheck=0, tapsDeadline=0;
- static bool down=false;
- if(now-touchCheck>=40){
+ static uint32_t touchCheck=0;
+ if(now-touchCheck>=30){
   touchCheck=now;
-  bool touched=readTouch();
-  if(touched&&!down&&now-lastTap>=110){
-   lastTap=now;
-   if(tapsDeadline){paused=!paused;shownSince=now;tapsDeadline=0;}
-   else tapsDeadline=now+310;
+  bool finger=false;int x=0,y=0;
+  if(readTouch(finger,x,y)){
+   auto event=gesture.sample(finger,x,y,now);
+   if(event==TouchGesture::Started&&!slideActive&&!portalStarting&&!portal.active()){
+    // Do not rotate away while a finger is deciding whether to lock or swipe.
+    shownSince=now;settledStart=true;
+   }
+   if(event==TouchGesture::ToggleHold&&!slideActive){
+    if(portal.active()){portal.cancel();setupRequested.store(false);portalStarting=false;shownSince=now;settledStart=true;lastFrame=0;}
+    else if(!portalStarting){
+     holdBeforeSetup=paused;paused=!paused;if(paused)locks++;else unlocks++;
+     shownSince=now;settledStart=true;lastFrame=0;
+    }
+   }
+   if(event==TouchGesture::OpenSetup&&!slideActive&&!portal.active()&&!portalStarting){
+    if(gesture.holdSent)paused=holdBeforeSetup;
+    setupRequested.store(true);portalStarting=true;portalStartTime=now;lastSetupDraw=0;
+   }
+   if((event==TouchGesture::Next||event==TouchGesture::Previous)&&!paused&&!slideActive&&!portalStarting&&!portal.active()&&Dial::providerCount(providerMask)>=2){
+    slideDirection=event==TouchGesture::Next?1:-1;
+    slideTarget=Dial::nextFace(current,slideDirection,providerMask);
+    swipes++;
+    if(scene.slideReady()){slideActive=true;slidePrepared=false;slideStarted=now;}
+    else{current=slideTarget;shownSince=now;settledStart=false;}
+    lastFrame=0;
+   }
   }
-  down=touched;
  }
- if(tapsDeadline&&int32_t(now-tapsDeadline)>=0){tapsDeadline=0;current=(current+1)%4;shownSince=now;}
- unsigned screenDwell=current==3?Dial::overviewDwell:Dial::dwell;
- if(!paused&&now-shownSince>=screenDwell){current=(current+1)%4;shownSince=now;screenDwell=current==3?Dial::overviewDwell:Dial::dwell;}
+ if(portalStarting||portal.active()){
+  if(portalStarting&&(!workerStarted||workerQuiescent.load())){
+   portal.setProviderMask(providerMask);portal.setDwellSeconds(dwellSec);
+   if(portal.begin(savePortalChanges,nullptr)){portalOpens++;portalStarting=false;}
+   else{portalStarting=false;setupRequested.store(false);shownSince=now;}
+  }
+  if(portalStarting&&now-portalStartTime>10000){portalStarting=false;setupRequested.store(false);}
+  if(portal.active())portal.handle();
+  auto event=portal.takeEvent();
+  if(event==MayloSetupPortal::Event::Saved){delay(100);ESP.restart();}
+  else if(event==MayloSetupPortal::Event::Cancelled||event==MayloSetupPortal::Event::Expired){
+   setupRequested.store(false);portalStarting=false;shownSince=now;settledStart=true;lastFrame=0;
+  }
+  if(portalStarting||portal.active()){
+   if(now-lastSetupDraw>=250u){lastSetupDraw=now;showSetupScreen();}
+   delay(5);return;
+  }
+ }
+ bool single=Dial::providerCount(providerMask)==1;
+ unsigned screenDwell=faceDwell(current);
+ if(!paused&&!single&&!gesture.down&&!slideActive&&now-shownSince>=screenDwell){
+  current=Dial::nextFace(current,1,providerMask);shownSince=now;settledStart=false;screenDwell=faceDwell(current);
+ }
  unsigned elapsed=now-shownSince;
- bool animating=!paused&&(elapsed< int(Dial::progressDuration)+80 || elapsed>=screenDwell-Dial::fade);
- // Do not continually transmit identical full frames in the dwell phase.
+ if(gesture.down&&!paused&&!slideActive&&elapsed>screenDwell-Dial::fade)elapsed=screenDwell-Dial::fade;
+ bool animating=slideActive||(!paused&&!single&&((!settledStart&&elapsed< Dial::progressDuration+80) || elapsed>=screenDwell-Dial::fade));
  if(now-lastFrame>=(animating?33u:500u)){
   lastFrame=now;
   Dial::Reading readings[3];
-  const char* status=paused?"DEMO / HOLD":"DEMO / QUOTA LEFT";
+  Snapshot snap;
+  unsigned age=0;
   if(!configured){for(int i=0;i<3;i++)readings[i]=Dial::demo(i);}
   else{
-   Snapshot snap;
    if(dataLock&&xSemaphoreTake(dataLock,0)==pdTRUE){snap=latest;xSemaphoreGive(dataLock);}
-   unsigned age=snap.fetched?(millis()-snap.received)/1000:0;
+   age=snap.fetched?(millis()-snap.received)/1000:0;
    if(snap.fetched&&age<900)for(int i=0;i<3;i++)readings[i]=snap.readings[i];
    for(int i=0;i<3;i++){
     auto& reading=readings[i];
     if(reading.first.reset>age)reading.first.reset-=age;else reading.first.reset=0;
     if(reading.second.reset>age)reading.second.reset-=age;else reading.second.reset=0;
    }
-   if(WiFi.status()!=WL_CONNECTED)status="WIFI OFFLINE";
-   else if(!snap.fetched||age>=900)status="RELAY OFFLINE";
-   else if(age>300)status="LAST READING";
-   else if(current<3&&readings[current].first.pct<0&&readings[current].second.pct<0)status="NO PROVIDER DATA";
-   else status=paused?"HOLD / QUOTA LEFT":"LIVE / QUOTA LEFT";
   }
+  auto statusFor=[&](unsigned face)->const char*{
+   if(gesture.down&&gesture.holdSent&&!gesture.handled)return "KEEP HOLDING FOR SETUP";
+   if(paused)return "LOCKED / HOLD 3S";
+   if(!configured)return "DEMO / QUOTA LEFT";
+   if(WiFi.status()!=WL_CONNECTED)return "WIFI OFFLINE";
+   if(!snap.fetched||age>=900)return "RELAY OFFLINE";
+   if(age>300)return "LAST READING";
+   if(face<3&&readings[face].first.pct<0&&readings[face].second.pct<0)return "NO PROVIDER DATA";
+   return "LIVE / QUOTA LEFT";
+  };
+  auto render=[&](unsigned face,unsigned time,bool held,bool settled,bool locked){
+   if(face==3)Dial::overview(scene,readings,time,statusFor(face),held,settled,locked,providerMask,faceDwell(face));
+   else Dial::draw(scene,face,readings[face],time,statusFor(face),held,settled,locked,providerMask,faceDwell(face));
+  };
   unsigned a=micros();
-  if(current==3)Dial::overview(scene,readings,elapsed,status,paused);
-  else Dial::draw(scene,current,readings[current],elapsed,status,paused);
-  unsigned b=micros();scene.flush();unsigned c=micros();
+  if(slideActive){
+   if(!slidePrepared){
+    render(current,Dial::progressDuration,true,true,false);scene.captureSlide(0);
+    render(slideTarget,Dial::progressDuration,true,true,false);scene.captureSlide(1);
+    slidePrepared=true;slideStarted=millis();now=slideStarted;
+   }
+   float f=Dial::ease(float(now-slideStarted)/slideDuration);
+   scene.slideFrame(unsigned(f*360+.5f),slideDirection);
+   if(now-slideStarted>=slideDuration){current=slideTarget;slideActive=false;shownSince=now;settledStart=true;}
+  }else render(current,elapsed,paused||single,settledStart,paused);
+  unsigned b=micros();scene.flush();
   if(animating){
    drawUs=b-a;flushUs=scene.lastTransferUs();
    if(prevAnimUs&&a-prevAnimUs<150000)framePeriodUs=a-prevAnimUs;
    prevAnimUs=a;
   }else prevAnimUs=0;
  }
- delay(2);
+ delay(1);
 }

@@ -12,6 +12,17 @@ inline constexpr unsigned dwell=5000;
 inline constexpr unsigned overviewDwell=8000;
 inline constexpr unsigned fade=1150;
 inline constexpr unsigned progressDuration=1720;
+inline unsigned providerCount(uint8_t mask){mask&=7;return (mask&1?1:0)+(mask&2?1:0)+(mask&4?1:0);}
+inline bool faceEnabled(unsigned face,uint8_t mask){return face<3?(mask&(1u<<face))!=0:face==3&&providerCount(mask)>=2;}
+inline unsigned nextFace(unsigned current,int direction,uint8_t mask){
+ for(unsigned i=1;i<=4;i++){unsigned n=(current+(direction>0?i:4-i))%4;if(faceEnabled(n,mask))return n;}return current;
+}
+inline unsigned faceRank(unsigned face,uint8_t mask){unsigned n=0;for(unsigned k=0;k<face;k++)if(faceEnabled(k,mask))n++;return n;}
+template<class C> void indicators(C& sc,unsigned face,uint8_t mask,int y,uint16_t active,uint16_t inactive){
+ unsigned count=providerCount(mask);if(count>=2)count++;
+ int left=180-(int(count)*16-6)/2;
+ for(unsigned i=0;i<count;i++)sc.fillRoundRect(left+i*16,y,10,4,2,i==faceRank(face,mask)?active:inactive);
+}
 inline uint16_t c565(uint32_t c) {return ((c>>8)&0xF800)|((c>>5)&0x07E0)|((c>>3)&31);}
 inline uint32_t mix(uint32_t a,uint32_t b,float t) {
   if(t<0)t=0; if(t>1)t=1;
@@ -91,26 +102,32 @@ inline void countdown(char* b,size_t n,unsigned sec) {
  else if(sec>=3600)std::snprintf(b,n,"%uh %02um",sec/3600,sec/60%60);
  else std::snprintf(b,n,"%um", (sec+59)/60);
 }
-template<class C> void draw(C& screen,int kind,const Reading& input,unsigned clock,const char* status,bool held){
+template<class C> void lockMark(C& s,int cx,int y,uint16_t color) {
+ s.fillRoundRect(cx-6,y+6,12,9,2,color);
+ s.drawLine(cx-4,y+6,cx-4,y+3,color);s.drawLine(cx+4,y+6,cx+4,y+3,color);
+ s.drawLine(cx-4,y+3,cx-2,y,color);s.drawLine(cx+4,y+3,cx+2,y,color);s.drawLine(cx-2,y,cx+2,y,color);
+}
+template<class C> void draw(C& screen,int kind,const Reading& input,unsigned clock,const char* status,bool held,bool settled=false,bool locked=false,uint8_t mask=7,unsigned customDwell=0){
  struct Palette{uint32_t edge,inner,track,soft,ink,a,b;const char* name;};
  constexpr Palette p[]={
   {0x071120,0x16294a,0x273958,0x9babca,0xe9f3ff,0x6bb2fc,0xc986ed,"GEMINI"},
   {0x1f1310,0x45261d,0x56372e,0xe6ad9a,0xffe2c9,0xf59c7a,0xfec491,"CLAUDE"},
   {0x06100f,0x122924,0x273a35,0x95b3a9,0xeefff8,0x36d7aa,0xa5f4d6,"OPENAI"}
  };
- const auto& q=p[kind];float alpha=held?1.f:ease(float(clock)/fade)*ease(float(int(dwell)-int(clock))/fade);
- float progress=held?1.f:ease(float(clock)/progressDuration);
+ const auto& q=p[kind];float alpha=held?1.f:(settled?1.f:ease(float(clock)/fade))*ease(float(int(customDwell?customDwell:dwell)-int(clock))/fade);
+ float progress=held||settled?1.f:ease(float(clock)/progressDuration);
  screen.radialBackground(q.edge,q.inner,alpha);
  for(int i=0;i<60;i++){float a=i*pi/30;int r0=i%5==0?163:168;uint16_t c=c565(mix(0,q.soft,(i%5==0?.68f:.25f)*alpha));
  screen.drawLine(180+int(r0*std::cos(a)),180+int(r0*std::sin(a)),180+int(173*std::cos(a)),180+int(173*std::sin(a)),c);}
  float s=pi*.77f, span=pi*1.46f;
- arc(screen,180,180,147,s,span,3,q.track,q.track,alpha);
- arc(screen,180,180,136,s,span,2,q.track,q.track,alpha);
+ arc(screen,180,180,147,s,span,kind==0?5:3,q.track,q.track,alpha);
+ if(kind!=0)arc(screen,180,180,136,s,span,2,q.track,q.track,alpha);
  if(input.first.pct>=0){float w=span*input.first.pct/100.f*progress;
-   if(w>0&&kind==0){for(int i=0;i<12;i++)arc(screen,180,180,147,s+w*i/12,w/12,3,rainbow(float(i)/12),rainbow(float(i+1)/12),alpha);}
+   if(w>0&&kind==0){for(int i=0;i<12;i++)arc(screen,180,180,147,s+w*i/12,w/12,5,rainbow(float(i)/12),rainbow(float(i+1)/12),alpha);}
    else arc(screen,180,180,147,s,w,3,q.a,q.b,alpha);
  }
- if(input.second.pct>=0)arc(screen,180,180,136,s,span*input.second.pct/100.f*progress,2,q.b,q.a,alpha*.85f);
+ if(kind!=0&&input.second.pct>=0)arc(screen,180,180,136,s,span*input.second.pct/100.f*progress,2,q.b,q.a,alpha*.85f);
+ if(locked)lockMark(screen,180,47,c565(q.a));
  lockup(screen,kind,180,86,alpha,q.a);
  centered(screen,q.name,180,106,2,3,c565(mix(0,q.ink,alpha)));
  number(screen,input.first.pct,180,143,c565(mix(0,q.ink,alpha)),c565(mix(0,q.a,alpha)));
@@ -122,41 +139,44 @@ template<class C> void draw(C& screen,int kind,const Reading& input,unsigned clo
  if(input.second.pct>=0)std::snprintf(b,sizeof b,"%s %d%%%s%s",input.second.label,input.second.pct,rem[0]?" / ":"",rem);
  else if(input.second.label[0])std::snprintf(b,sizeof b,"%s / -",input.second.label);
  else b[0]=0;
- if(b[0])centered(screen,b,180,234,1,2,c565(mix(0,q.b,alpha)));
- for(int i=0;i<4;i++)screen.fillRoundRect(151+i*16,265,10,4,2,c565(mix(0,i==kind?q.a:q.track,alpha)));
+ if(kind!=0&&b[0])centered(screen,b,180,234,1,2,c565(mix(0,q.b,alpha)));
+ indicators(screen,kind,mask,265,c565(mix(0,q.a,alpha)),c565(mix(0,q.track,alpha)));
  centered(screen,status,180,284,1,2,c565(mix(0,q.soft,.85f*alpha)));
 }
-template<class C> void overview(C& sc,const Reading (&r)[3],unsigned clock,const char* status,bool held){
- float alpha=held?1.f:ease(float(clock)/fade)*ease(float(int(overviewDwell)-int(clock))/fade);
- float progress=held?1.f:ease(float(clock)/progressDuration);
+template<class C> void overview(C& sc,const Reading (&r)[3],unsigned clock,const char* status,bool held,bool settled=false,bool locked=false,uint8_t mask=7,unsigned customDwell=0){
+ float alpha=held?1.f:(settled?1.f:ease(float(clock)/fade))*ease(float(int(customDwell?customDwell:overviewDwell)-int(clock))/fade);
+ float progress=held||settled?1.f:ease(float(clock)/progressDuration);
  uint32_t colors[]={0x6bb2fc,0xf59c7a,0x36d7aa};
  uint32_t secondary[]={0xc986ed,0xfec491,0xa5f4d6};
  const char* names[]={"GEMINI","CLAUDE","OPENAI"};
  sc.radialBackground(0x061017,0x14232c,alpha);
+ if(locked)lockMark(sc,180,34,c565(0xa5f4d6));
  centered(sc,"AI OVERVIEW",180,57,2,2,c565(mix(0,0xeef6f5,alpha)));
  centered(sc,"REMAINING QUOTA",180,79,1,1,c565(mix(0,0x8fa6af,alpha)));
+ int column=0;unsigned count=providerCount(mask);
  for(int k=0;k<3;k++){
-  int cx=86+k*94;
+  if(!(mask&(1u<<k)))continue;
+  int cx=count==2?115+column*130:86+column*94;column++;
   lockup(sc,k,cx,105,alpha,colors[k]);
   centered(sc,names[k],cx,123,1,1,c565(mix(0,colors[k],alpha)));
-  for(int j=0;j<2;j++){
+  for(int j=0;j<(k==0?1:2);j++){
    const auto& w=j?r[k].second:r[k].first;
-   int x=cx+(j?10:-10),barW=14,barH=104,top=151;
+   int x=k==0?cx:cx+(j?10:-10),barW=k==0?26:14,barH=104,top=151;
    sc.fillRoundRect(x-barW/2,top,barW,barH,5,c565(mix(0,0x263842,alpha)));
    if(w.pct>=0){int h=int(barH*w.pct/100.f*progress);if(h>0)sc.fillRoundRect(x-barW/2,top+barH-h,barW,h,(h/2<5?h/2:5),c565(mix(0,j?secondary[k]:colors[k],alpha)));}
    char b[8];if(w.pct>=0)std::snprintf(b,sizeof b,"%d%%",w.pct);else std::snprintf(b,sizeof b,"--");
    centered(sc,b,x,140,1,0,c565(mix(0,0xeef6f5,alpha)));
    const char* label=w.label[0]?w.label:"--";
    // Preserve actual window categories; abbreviate only for the compact face.
-   if(std::strstr(label,"WEEK"))label="WK";else if(std::strstr(label,"MONTH"))label="MO";else if(std::strstr(label,"5H"))label="5H";else if(std::strstr(label,"QUOTA"))label="Q";else if(std::strstr(label,"SESSION"))label="SES";else if(std::strlen(label)>3)label="Q";
+   if(std::strstr(label,"WEEK"))label="WK";else if(std::strstr(label,"MONTH"))label=k==0?"MONTH":"MO";else if(std::strstr(label,"5H"))label="5H";else if(std::strstr(label,"QUOTA"))label="Q";else if(std::strstr(label,"SESSION"))label="SES";else if(std::strlen(label)>3)label="Q";
    centered(sc,label,x,261,1,1,c565(mix(0,0x8fa6af,alpha)));
   }
  }
- for(int i=0;i<4;i++)sc.fillRoundRect(151+i*16,284,10,4,2,c565(mix(0,i==3?0xeef6f5:0x344650,alpha)));
+ indicators(sc,3,mask,284,c565(mix(0,0xeef6f5,alpha)),c565(mix(0,0x344650,alpha)));
  centered(sc,status,180,301,1,1,c565(mix(0,0x8fa6af,alpha)));
 }
 inline Reading demo(int kind){
- if(kind==0)return {{73,"MONTH",986400},{}};
+ if(kind==0)return {{73,"MONTH",1212000},{-1,"",0}};
  if(kind==1)return {{58,"5H LEFT",4320},{83,"WEEK",435600}};
  return {{91,"5H LEFT",12120},{64,"WEEK",302400}};
 }

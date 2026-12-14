@@ -43,6 +43,33 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(data['gemini']['second'],{})
         self.assertEqual(data['openai']['first']['remaining'],82)
         self.assertEqual(r.parse_openclaw_usage({'usage':{'providers':[{'provider':'google','windows':[{'usedPercent':0,'label':'Week'}]}]}})['gemini']['first'],{})
+    def test_google_published_allowance_label(self):
+        now=1_700_000_000
+        d={'usage':{'providers':[
+            {'provider':'google','windows':[{'label':'Monthly allowance','usedPercent':27.4,'resetAt':1_700_002_143_000}]},
+            {'provider':'google-gemini-cli','windows':[{'label':'Monthly allowance','usedPercent':0}]}
+        ]}}
+        usage=r.parse_openclaw_usage(d)
+        self.assertEqual(r.wire({'gemini':(now,usage['gemini'])},now)['gemini'],{
+            'first':{'remaining':73,'label':'MONTH','resetIn':2143},'second':{}
+        })
+
+    def test_google_helper_stays_opt_in_and_sanitizes_output(self):
+        with patch.object(r,'command') as cmd:
+            self.assertEqual(r.google_monthly_helper({}),{})
+            self.assertEqual(r.google_monthly_helper({'google_usage_command':['relative-checker']}),{})
+            cmd.assert_not_called()
+            cmd.return_value={'present':True,'available':True,'remainingPercent':48.7,
+                              'resetAt':'2030-01-01T08:00:00Z','extra_private_data':'not forwarded'}
+            result=r.google_monthly_helper({'google_usage_command':['/usr/bin/true']})
+            cmd.assert_called_once_with(['/usr/bin/true'],timeout=50)
+            self.assertEqual(result['first']['remaining'],49)
+            self.assertEqual(result['first']['label'],'MONTH')
+            self.assertEqual(result['second'],{})
+            self.assertNotIn('extra_private_data',json.dumps(result))
+            cmd.return_value={'present':True,'available':False,'remainingPercent':48.7}
+            self.assertEqual(r.google_monthly_helper({'google_usage_command':['/usr/bin/true']}),{})
+
     def test_http(self):
         with socket.socket() as s:
             s.bind(('127.0.0.1',0));port=s.getsockname()[1]

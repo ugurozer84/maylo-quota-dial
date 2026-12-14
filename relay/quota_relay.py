@@ -21,10 +21,10 @@ CODEXBAR = shutil.which('codexbar') or 'codexbar'
 PROVIDERS = ('gemini', 'claude', 'openai')
 ALLOWED_LAN = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 
-def command(args):
+def command(args,timeout=20):
     try:
         p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                           timeout=20, stdin=subprocess.DEVNULL, check=False)
+                           timeout=timeout, stdin=subprocess.DEVNULL, check=False)
         if len(p.stdout) > 1_000_000: return None
         for i, c in enumerate(p.stdout):
             if c in '[{':
@@ -48,7 +48,7 @@ def compact_label(raw, minutes=None):
     k = str(raw or '').strip().lower()
     if k in ('daily','day','24h'): return 'DAY'
     if k in ('weekly','week','7d'): return 'WEEK'
-    if k in ('monthly','month','30d'): return 'MONTH'
+    if k in ('monthly','month','30d','monthly allowance'): return 'MONTH'
     if k in ('gemini pro','gemini flash'): return k.upper().replace('GEMINI ','')
     if re.fullmatch(r'[1-9][0-9]{0,2}h', k): return k.upper()
     if k == 'session': return 'SESSION'
@@ -102,12 +102,30 @@ def codexbar(provider,source='cli'):
         return pair(normalize(usage.get(k)) for k in ('primary','secondary','tertiary'))
     return {}
 
+def google_monthly_helper(cfg):
+    # This opt-in is controlled only by the owner of the mode-0600 local config.
+    # The executable should query an already authorized official source, then
+    # print only the monthly quota result. No shell or OAuth token plumbing.
+    args=cfg.get('google_usage_command')
+    if not isinstance(args,list) or not 1<=len(args)<=8 or not all(
+        isinstance(v,str) and 0<len(v)<=1024 and '\x00' not in v for v in args
+    ):
+        return {}
+    if not os.path.isabs(args[0]): return {}
+    doc=command(args,timeout=50)
+    if not isinstance(doc,dict) or doc.get('present') is not True or doc.get('available') is not True:
+        return {}
+    return pair([normalize({'remainingPercent':doc.get('remainingPercent'),
+                            'label':'Monthly allowance','resetAt':doc.get('resetAt')})])
+
 def collect(cfg):
     with ThreadPoolExecutor(max_workers=2) as pool:
         agent=cfg.get('openclaw_agent') or os.environ.get('MAYLO_OPENCLAW_AGENT')
         openclaw=pool.submit(openclaw_usage,agent)
         claude=pool.submit(codexbar,'claude',cfg.get('claude_source','cli'))
         result=openclaw.result()
+        if not result.get('gemini',{}).get('first'):
+            result['gemini']=pool.submit(google_monthly_helper,cfg).result()
         result['claude']=claude.result()
         return result
 

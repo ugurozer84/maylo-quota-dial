@@ -43,4 +43,8 @@ int main(){
      if(tick==dwell/2){std::snprintf(name,sizeof name,"poster%d.ppm",screen);c.ppm(name);}
    }
  }
+ Dial::overview(c,demo,1800,"DEMO / MOCK DATA",true,true,false,5);
+ c.ppm("selected-two.ppm");
+ Dial::draw(c,0,demo[0],1800,"DEMO / MOCK DATA",true,true,true,1);
+ c.ppm("selected-one.ppm");
 }
