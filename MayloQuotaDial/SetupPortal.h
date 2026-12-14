@@ -15,6 +15,7 @@ public:
   struct Changes {
     NetworkChange primary, backup;
     bool clearBackup = false;
+    bool voiceEnabled = false;
     uint8_t providerMask = 7; // Gemini=1, Claude=2, OpenAI=4
     uint16_t dwellSec[4]{5,5,5,8}; // Gemini, Claude, OpenAI, Overview
     String relayHost;  // Empty: preserve
@@ -26,6 +27,7 @@ public:
   static constexpr uint32_t lifetimeMs = 300000;
   static inline IPAddress address() { return IPAddress(192,168,4,1); }
 
+  void setVoiceEnabled(bool enabled){if(!running_)voiceEnabled_=enabled;}
   bool setProviderMask(uint8_t mask) {
     if (running_ || mask<1 || mask>7) return false;
     providerMask_=mask; return true;
@@ -140,6 +142,7 @@ private:
   uint32_t opened_=0, pendingAt_=0;
   bool running_=false, routes_=false;
   uint8_t providerMask_=7;
+  bool voiceEnabled_=false;
   uint16_t dwellSec_[4]{5,5,5,8};
   String nonce_{};
   char ssid_[28]{}, pass_[13]{};
@@ -221,6 +224,11 @@ private:
     change.providerMask = (http_.arg("gemini")=="1"?1:0) |
                           (http_.arg("claude")=="1"?2:0) |
                           (http_.arg("openai")=="1"?4:0);
+#if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
+    change.voiceEnabled=http_.arg("voice")=="1";
+#else
+    change.voiceEnabled=voiceEnabled_;
+#endif
     if(!change.providerMask){reply(400,"Choose at least one provider.");return;}
     constexpr const char* timingKeys[]={"dwell_g","dwell_c","dwell_o","dwell_all"};
     bool timingsChanged=false;
@@ -261,11 +269,11 @@ private:
       reply(400,"The local relay token must contain 24–96 letters, digits, underscores, or dashes.");return;
     }
     if(!change.primary.ssid.length()&&!change.backup.ssid.length()&&!change.clearBackup&&
-       !change.relayHost.length()&&!change.relayPort&&!change.relayToken.length()&&change.providerMask==providerMask_&&!timingsChanged){
+       !change.relayHost.length()&&!change.relayPort&&!change.relayToken.length()&&change.providerMask==providerMask_&&change.voiceEnabled==voiceEnabled_&&!timingsChanged){
       reply(400,"No changes were provided. Blank fields retain saved settings.");return;
     }
     if(!callback_(change,context_)){reply(400,"Could not save. Check that the combined Wi-Fi and relay settings are complete.");return;}
-    providerMask_=change.providerMask;
+    providerMask_=change.providerMask;voiceEnabled_=change.voiceEnabled;
     for(size_t i=0;i<4;i++)dwellSec_[i]=change.dwellSec[i];
     reply(200,"Settings saved. Maylo will leave setup mode now. Reconnect your phone to its usual Wi-Fi.");
     pendingAt_=millis(); toStop_=Event::Saved;
@@ -294,6 +302,11 @@ private:
     providerToggle(html,"claude","Claude","c",2);
     providerToggle(html,"openai","OpenAI","o",4);
     html += F(R"HTML(</div></section><details><summary>05 · Time on each face</summary><p>Choose 3 to 60 seconds per face. Hidden faces keep their timings.</p><div class=durations>)HTML");
+#if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
+    html += "<fieldset><legend>Offline voice / Ses</legend><label class='choice'><input type='checkbox' name='voice' value='1'";
+    if(voiceEnabled_)html += " checked";
+    html += "> Recognize provider names on-device</label><p>Local microphone recognition. No audio uploaded or saved. The selected face stays for 20 seconds.</p></fieldset>";
+#endif
     dwellInput(html,"dwell_g","Gemini",dwellSec_[0]);
     dwellInput(html,"dwell_c","Claude",dwellSec_[1]);
     dwellInput(html,"dwell_o","OpenAI",dwellSec_[2]);

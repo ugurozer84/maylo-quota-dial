@@ -8,8 +8,10 @@
 #include "Dial.h"
 #include "TouchGesture.h"
 #include "SetupPortal.h"
-#include "IdlePower.h"
+#include "DeferredVoice.h"
+#include "VoicePriority.h"
 #include "BootSplash.h"
+#include "IdlePower.h"
 #include <atomic>
 #include "DFR1221NativeInit.h"
 #include <driver/spi_master.h>
@@ -154,11 +156,21 @@ QuotaCanvas scene;
 SemaphoreHandle_t dataLock;
 Preferences prefs;
 MayloSetupPortal portal;
-IdlePower idlePower;
-bool wakeConsumed=false;
 std::atomic<bool> setupRequested{false}, workerQuiescent{false};
 bool workerStarted=false, portalStarting=false, holdBeforeSetup=false;
 uint8_t providerMask=7;
+// Normal builds never arm the microphone; even voice builds require a portal opt-in.
+bool voiceEnabled=false;
+uint32_t voiceUntil=0,voiceHits=0;
+int voiceLastFace=-1;
+DeferredVoice voiceStartup;
+VoicePriority voicePriority;
+bool renderedFirstFace=false;
+bool bootSplashActive=false;
+uint32_t bootSplashUntil=0;
+IdlePower idlePower;
+bool wakeConsumed=false;
+
 uint16_t dwellSec[4]={5,5,5,8};
 unsigned faceDwell(unsigned face){return unsigned(dwellSec[face<4?face:0])*1000u;}
 uint32_t portalStartTime=0, lastSetupDraw=0;
@@ -189,6 +201,9 @@ bool tokenOk(const char* s){
 bool loadConfig(){
  if(!prefs.begin("quota-dial",true))return false;
  providerMask=prefs.getUChar("providers",7)&7;if(!providerMask)providerMask=7;
+#if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
+ voiceEnabled=prefs.getBool("voice",false);
+#endif
  for(unsigned i=0;i<4;i++){char key[9];snprintf(key,sizeof key,"dwell%u",i);uint16_t n=prefs.getUShort(key,i==3?8:5);dwellSec[i]=(n>=3&&n<=60)?n:(i==3?8:5);}
  ssid=prefs.getString("ssid","");
  password=prefs.getString("pass","");
@@ -219,6 +234,8 @@ void setupSerial(){
    Serial.printf("Touch events: swipe %lu / lock %lu / unlock %lu / %s\n",(unsigned long)swipes,(unsigned long)locks,(unsigned long)unlocks,paused?"locked":"unlocked");
    Serial.printf("Setup: %s / selected providers %u / opens %lu\n",portal.active()?"active":portalStarting?"starting":"inactive",(unsigned)Dial::providerCount(providerMask),(unsigned long)portalOpens);
    Serial.printf("Display power: %s / idle %lu s\n",idlePower.sleeping?"sleeping":"awake",(unsigned long)((millis()-idlePower.lastInteraction)/1000u));
+   Serial.printf("Voice scheduling: %s (was UI %u / detect %u)\n",voicePriority.label(),voicePriority.originalUi(),voicePriority.originalDetect());
+   Serial.printf("Voice: %s / events %lu / last face %d\n",voiceStartup.label(),(unsigned long)voiceHits,voiceLastFace);
    settingsLine="";continue;
   }
   if(settingsLine=="clear"){
@@ -326,10 +343,11 @@ void setup(){
  pinMode(TOUCH_RESET,OUTPUT);digitalWrite(TOUCH_RESET,LOW);delay(10);digitalWrite(TOUCH_RESET,HIGH);delay(60);
  pinMode(TOUCH_IRQ,INPUT_PULLUP);Wire.begin(7,8,100000);Wire.setTimeOut(12);
  runningDisplay=scene.begin(50000000);
- if(runningDisplay){BootSplash::draw(scene);scene.flush();analogWrite(BACKLIGHT,155);delay(1050);}
+ if(runningDisplay){BootSplash::draw(scene);scene.flush();analogWrite(BACKLIGHT,155);bootSplashActive=true;bootSplashUntil=millis()+950u;}
  dataLock=xSemaphoreCreateMutex();
  if(configured&&dataLock)workerStarted=(xTaskCreatePinnedToCore(quotaWorker,"quota",10000,nullptr,1,nullptr,0)==pdPASS);
  if(!Dial::faceEnabled(current,providerMask))current=Dial::nextFace(current,1,providerMask);
+ voiceStartup.arm(voiceEnabled);
  shownSince=millis();idlePower.start(shownSince);
 }
 // Write only validated preferences to device NVS; never return or log secrets.
@@ -362,6 +380,10 @@ bool savePortalChanges(const MayloSetupPortal::Changes& c,void*) {
     put("relay",ip)&&prefs.putUShort("port",port)==sizeof(uint16_t)&&put("token",key);
  }
  if(ok)ok=prefs.putUChar("providers",c.providerMask)==sizeof(uint8_t);
+#if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
+ if(ok&&c.voiceEnabled&&voiceStartup.needsNewOptIn())ok=voiceStartup.clearGuardForNextBoot();
+ if(ok)ok=prefs.putBool("voice",c.voiceEnabled)==sizeof(bool);
+#endif
  for(unsigned i=0;ok&&i<4;i++){char key[9];snprintf(key,sizeof key,"dwell%u",i);ok=prefs.putUShort(key,c.dwellSec[i])==sizeof(uint16_t);}
  prefs.end();
  return ok;
@@ -397,6 +419,10 @@ void loop(){
  setupSerial();
  if(!runningDisplay){delay(80);return;}
  uint32_t now=millis();
+ if(bootSplashActive){
+  if(int32_t(now-bootSplashUntil)<0){delay(2);return;}
+  bootSplashActive=false;shownSince=now;lastFrame=0;
+ }
  static uint32_t touchCheck=0;
  if(now-touchCheck>=30){
   touchCheck=now;
@@ -407,7 +433,7 @@ void loop(){
    auto event=wakeConsumed?TouchGesture::None:gesture.sample(finger,x,y,now);
    if(event==TouchGesture::Started&&!slideActive&&!portalStarting&&!portal.active()){
     // Do not rotate away while a finger is deciding whether to lock or swipe.
-    shownSince=now;settledStart=true;
+    voiceUntil=0;shownSince=now;settledStart=true;
    }
    if(event==TouchGesture::ToggleHold&&!slideActive){
     if(portal.active()){portal.cancel();setupRequested.store(false);portalStarting=false;shownSince=now;settledStart=true;lastFrame=0;}
@@ -418,7 +444,7 @@ void loop(){
    }
    if(event==TouchGesture::OpenSetup&&!slideActive&&!portal.active()&&!portalStarting){
     if(gesture.holdSent)paused=holdBeforeSetup;
-    idlePower.interact(now);setupRequested.store(true);portalStarting=true;portalStartTime=now;lastSetupDraw=0;
+    voiceUntil=0;if(voiceStartup.usable())MayloVoice::suspend();idlePower.interact(now);setupRequested.store(true);portalStarting=true;portalStartTime=now;lastSetupDraw=0;
    }
    if((event==TouchGesture::Next||event==TouchGesture::Previous)&&!slideActive&&!portalStarting&&!portal.active()&&Dial::providerCount(providerMask)>=2){
     slideDirection=event==TouchGesture::Next?1:-1;
@@ -430,9 +456,10 @@ void loop(){
    }
   }
  }
+ voiceStartup.tick(renderedFirstFace&&!paused&&!gesture.down&&!portalStarting&&!portal.active());
  if(portalStarting||portal.active()){
   if(portalStarting&&(!workerStarted||workerQuiescent.load())){
-   portal.setProviderMask(providerMask);portal.setDwellSeconds(dwellSec);
+   portal.setProviderMask(providerMask);portal.setDwellSeconds(dwellSec);portal.setVoiceEnabled(voiceEnabled&&!voiceStartup.needsNewOptIn());
    if(portal.begin(savePortalChanges,nullptr)){portalOpens++;portalStarting=false;}
    else{portalStarting=false;setupRequested.store(false);shownSince=now;}
   }
@@ -448,16 +475,32 @@ void loop(){
    delay(5);return;
   }
  }
- if(idlePower.poll(now,gesture.down||portalStarting||portal.active()||slideActive))analogWrite(BACKLIGHT,0);
+ voicePriority.applyIfReady(voiceStartup.usable());
+ if(voiceStartup.usable()){
+  if(paused||gesture.down||portalStarting||portal.active())MayloVoice::suspend();
+  else MayloVoice::resume();
+  int face=MayloVoice::take();
+  if(face>=0&&face<3&&Dial::faceEnabled(unsigned(face),providerMask)&&!paused&&!gesture.down&&!slideActive){
+   wakeDisplay(now);voiceHits++;voiceLastFace=face;voiceUntil=now+20000u;shownSince=now;settledStart=true;lastFrame=0;
+   if(current!=unsigned(face)){
+    slideTarget=unsigned(face);slideDirection=1;
+    if(scene.slideReady()){slideActive=true;slidePrepared=false;slideStarted=now;}
+    else current=unsigned(face);
+   }
+  }
+ }
+ bool voiceFocus=voiceUntil&&int32_t(voiceUntil-now)>0;
+ if(voiceUntil&&!voiceFocus){voiceUntil=0;shownSince=now;settledStart=true;lastFrame=0;}
+ if(idlePower.poll(now,gesture.down||portalStarting||portal.active()||slideActive||voiceFocus))analogWrite(BACKLIGHT,0);
  if(idlePower.sleeping){delay(20);return;}
  bool single=Dial::providerCount(providerMask)==1;
  unsigned screenDwell=faceDwell(current);
- if(!paused&&!single&&!gesture.down&&!slideActive&&now-shownSince>=screenDwell){
+ if(!paused&&!single&&!voiceFocus&&!gesture.down&&!slideActive&&now-shownSince>=screenDwell){
   current=Dial::nextFace(current,1,providerMask);shownSince=now;settledStart=false;screenDwell=faceDwell(current);
  }
  unsigned elapsed=now-shownSince;
  if(gesture.down&&!paused&&!slideActive&&elapsed>screenDwell-Dial::fade)elapsed=screenDwell-Dial::fade;
- bool animating=slideActive||(!paused&&!single&&((!settledStart&&elapsed< Dial::progressDuration+80) || elapsed>=screenDwell-Dial::fade));
+ bool animating=slideActive||(!paused&&!single&&!voiceFocus&&((!settledStart&&elapsed< Dial::progressDuration+80) || elapsed>=screenDwell-Dial::fade));
  if(now-lastFrame>=(animating?33u:500u)){
   lastFrame=now;
   Dial::Reading readings[3];
@@ -474,9 +517,11 @@ void loop(){
     if(reading.second.reset>age)reading.second.reset-=age;else reading.second.reset=0;
    }
   }
+  char voiceStatus[30];snprintf(voiceStatus,sizeof voiceStatus,"VOICE HOLD / %uS",voiceFocus?unsigned((voiceUntil-now+999)/1000):0);
   auto statusFor=[&](unsigned face)->const char*{
    if(gesture.down&&gesture.holdSent&&!gesture.handled)return "KEEP HOLDING FOR SETUP";
    if(paused)return "LOCKED / HOLD 3S";
+   if(voiceFocus)return voiceStatus;
    if(!configured)return "DEMO / QUOTA LEFT";
    if(WiFi.status()!=WL_CONNECTED)return "WIFI OFFLINE";
    if(!snap.fetched||age>=900)return "RELAY OFFLINE";
@@ -498,8 +543,8 @@ void loop(){
    float f=Dial::ease(float(now-slideStarted)/slideDuration);
    scene.slideFrame(unsigned(f*360+.5f),slideDirection);
    if(now-slideStarted>=slideDuration){current=slideTarget;slideActive=false;shownSince=now;settledStart=true;}
-  }else render(current,elapsed,paused||single,settledStart,paused);
-  unsigned b=micros();scene.flush();
+  }else render(current,elapsed,paused||single||voiceFocus,settledStart,paused);
+  unsigned b=micros();scene.flush();renderedFirstFace=true;
   if(animating){
    drawUs=b-a;flushUs=scene.lastTransferUs();
    if(prevAnimUs&&a-prevAnimUs<150000)framePeriodUs=a-prevAnimUs;

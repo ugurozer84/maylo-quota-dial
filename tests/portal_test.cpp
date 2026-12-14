@@ -20,6 +20,11 @@ int main(){
  auto save=+[](const Portal::Changes& c,void* context){
    assert(c.relayPort==8776);
    assert(c.providerMask==5);
+#if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
+   assert(c.voiceEnabled);
+#else
+   assert(!c.voiceEnabled); // A forged opt-in cannot enable voice on an ordinary build.
+#endif
    assert(c.dwellSec[0]==7&&c.dwellSec[1]==5&&c.dwellSec[2]==6&&c.dwellSec[3]==12);
    assert(c.primary.ssid.empty()&&c.relayHost.empty());
    *static_cast<int*>(context)+=1;
@@ -33,6 +38,12 @@ int main(){
  const String p1=p.passphrase(); assert(p1.length()==12);
  w.request("/",HTTP_GET);
  assert(w.code==200&&w.response.find(p1)==String::npos);
+#if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
+ assert(w.response.find("name='voice' value='1'>")!=String::npos);
+ assert(w.response.find("name='voice' value='1' checked")==String::npos);
+#else
+ assert(w.response.find("name='voice'")==String::npos);
+#endif
  assert(w.response.find("name='gemini' value=1 checked")!=String::npos);
  assert(w.response.find("name='claude' value=1 checked")==String::npos);
  assert(w.response.find("name='openai' value=1 checked")!=String::npos);
@@ -55,11 +66,17 @@ int main(){
  assert(w.code==400&&saves==0);
  w.request("/save",HTTP_POST,{{"csrf",nonce},{"port","8776"},{"gemini","1"},{"openai","1"},{"dwell_g","7"},{"dwell_c","0"},{"dwell_o","6"},{"dwell_all","12"}});
  assert(w.code==400&&saves==0);
- w.request("/save",HTTP_POST,{{"csrf",nonce},{"port","8776"},{"gemini","1"},{"openai","1"},{"dwell_g","7"},{"dwell_c","5"},{"dwell_o","6"},{"dwell_all","12"}});
+ w.request("/save",HTTP_POST,{{"csrf",nonce},{"port","8776"},{"gemini","1"},{"openai","1"},{"dwell_g","7"},{"dwell_c","5"},{"dwell_o","6"},{"dwell_all","12"},{"voice","1"}});
  assert(w.code==200&&saves==1&&p.active());
  testMilliseconds+=899;p.handle();assert(p.active());
  testMilliseconds++;p.handle();assert(!p.active()&&WiFi.current==WIFI_STA&&p.takeEvent()==Event::Saved);
  assert(p.begin(save,&saves)&&String(p.passphrase())!=p1);
+ w.request("/",HTTP_GET);
+#if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
+ assert(w.response.find("name='voice' value='1' checked")!=String::npos);
+#else
+ assert(w.response.find("name='voice'")==String::npos);
+#endif
  testMilliseconds+=Portal::lifetimeMs;p.handle();
  assert(p.takeEvent()==Event::Expired&&!p.active());
  assert(p.begin(save,&saves));p.cancel();assert(p.takeEvent()==Event::Cancelled&&!p.active());

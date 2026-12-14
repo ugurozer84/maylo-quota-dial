@@ -21,3 +21,6 @@ relay.json
 
 # Optional local-only boot label
 /MayloQuotaDial/LocalBrand.h
+
+# Optional voice layout is copied only into a disposable build sketch
+/MayloQuotaDial/partitions.csv

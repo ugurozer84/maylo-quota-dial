@@ -17,3 +17,10 @@
 ## Açılışta isteğe bağlı etiket
 
 Varsayılan açılışta kişisel etiket gösterilmez. Yerel bir etiket için `MayloQuotaDial/LocalBrand.h` dosyasını oluşturup `#define MAYLO_BOOT_LABEL "YOUR LABEL"` satırını ekleyin ve yeniden derleyin. Kısa, düz ASCII bir metin seçin. Bu dosya Git tarafından yok sayılır; kişisel etiketi depoya eklemeyin.
+
+
+## İsteğe bağlı çevrimdışı ses
+
+Normal derleme mikrofonu çalıştırmaz. [Ayrı sesli derleme](../voice/README.md) varsayılan olarak kapalı başlar; Wi-Fi kurulumunda **Time on each face** bölümündeki **Offline voice / Ses** seçilip kaydedilince açılır. “Gemini”, “Claude” veya “Open A I” tanınırsa seçili yüz yaklaşık 20 saniye odakta kalır. İşlem cihazın içinde gerçekleşir; ses kaydedilmez veya yüklenmez, ücretli model çağrısı yapılmaz. Ses tanıma olayları fiziksel cihazda görüldü; her telaffuz ve ortamda çalışması garanti değildir.
+
+Bu sürüm farklı bir bölüm düzeni kullanır. Yüklemeden önce özel bir yedek alın, geri dönüşü planlayın ve [sesli derleme kılavuzundaki](../voice/README.md) kartı, model dosyasını ve adresleri doğrulayın.
