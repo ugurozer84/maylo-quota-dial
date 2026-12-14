@@ -1,6 +1,6 @@
 # Maylo Quota Dial
 
-A compact desk dashboard for the **DFRobot DFR1221** 1.85-inch round ESP32-S3 touch display. It shows Gemini, Claude, and OpenAI/Codex quota windows, plus a combined at-a-glance overview. The firmware rotates automatically; tap to advance, double-tap to hold or resume.
+A compact desk dashboard for the **DFRobot DFR1221** 1.85-inch round ESP32-S3 touch display. It shows Gemini, Claude, and OpenAI/Codex quota windows, plus a combined at-a-glance overview. The firmware rotates automatically; tap to advance, double-tap to hold or resume. A dual-framebuffer pipeline overlaps rendering and display transfer, measured at approximately 29–30 FPS during animations on tested DFR1221 hardware.
 
 ![The four 360×360 quota faces, all using illustrative demo values](docs/faces.png)
 

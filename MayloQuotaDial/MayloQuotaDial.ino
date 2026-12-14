@@ -11,6 +11,7 @@
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_io_spi.h>
 #include <freertos/semphr.h>
+#include <freertos/queue.h>
 
 constexpr int BACKLIGHT=15, TOUCH_RESET=40, TOUCH_IRQ=41;
 // Native ESP-IDF QSPI implementation mirrors DFRobot's ST77916 panel transport:
@@ -21,6 +22,22 @@ class QuotaCanvas : public Arduino_Canvas {
  SemaphoreHandle_t done=nullptr;
  uint16_t* dma=nullptr;
  uint8_t* radiusMap=nullptr;
+ uint16_t* spareFrame=nullptr;
+ QueueHandle_t frameQueue=nullptr;
+ SemaphoreHandle_t frameFree=nullptr;
+ volatile uint32_t transferUs=0;
+ static void transferTask(void* context){
+  auto* self=static_cast<QuotaCanvas*>(context);
+  for(;;){
+   const uint16_t* pixels=nullptr;
+   if(xQueueReceive(self->frameQueue,&pixels,portMAX_DELAY)==pdTRUE){
+    uint32_t started=micros();
+    self->transfer(pixels);
+    self->transferUs=micros()-started;
+    xSemaphoreGive(self->frameFree);
+   }
+  }
+ }
  static constexpr int ROWS=72;
  static bool colorDone(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t*,void* user){
   BaseType_t wake=pdFALSE;
@@ -56,7 +73,18 @@ class QuotaCanvas : public Arduino_Canvas {
    int dx=x-180,dy=y-180;float r=sqrtf(float(dx*dx+dy*dy));
    radiusMap[y*360+x]=r<=178.f?uint8_t(r):255;
   }
-  return _framebuffer&&dma;
+  if(!_framebuffer||!dma)return false;
+  spareFrame=static_cast<uint16_t*>(heap_caps_aligned_alloc(16,360u*360u*2u,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+  frameQueue=xQueueCreate(1,sizeof(uint16_t*));frameFree=xSemaphoreCreateBinary();
+  if(spareFrame&&frameQueue&&frameFree&&xTaskCreatePinnedToCore(transferTask,"dial-lcd",4096,this,2,nullptr,0)==pdPASS){
+   xSemaphoreGive(frameFree);
+  }else{
+   // Preserve a safe synchronous mode if the second buffer or worker is unavailable.
+   if(spareFrame){free(spareFrame);spareFrame=nullptr;}
+   if(frameQueue){vQueueDelete(frameQueue);frameQueue=nullptr;}
+   if(frameFree){vSemaphoreDelete(frameFree);frameFree=nullptr;}
+  }
+  return true;
  }
  // One pass across PSRAM instead of dozens of overlapping filled circles.
  void radialBackground(uint32_t edge,uint32_t inner,float alpha){
@@ -66,12 +94,30 @@ class QuotaCanvas : public Arduino_Canvas {
  }
  void flush(bool force_flush=false) override {
   if(!_framebuffer||!dma||!io||!done)return;
+  if(!frameQueue||!spareFrame||!frameFree){
+   uint32_t started=micros();transfer(_framebuffer);transferUs=micros()-started;return;
+  }
+  if(xSemaphoreTake(frameFree,pdMS_TO_TICKS(1000))!=pdTRUE){Serial.println("DFR1221 frame transfer wait timeout");return;}
+  // The previous transfer completed before the buffer becomes drawable again.
+  uint16_t* finished=_framebuffer;
+  _framebuffer=spareFrame;spareFrame=finished;
+  const uint16_t* submitted=finished;
+  if(xQueueSend(frameQueue,&submitted,0)!=pdTRUE){
+   _framebuffer=finished;spareFrame=nullptr;xSemaphoreGive(frameFree);
+   Serial.println("DFR1221 frame queue failed");return;
+  }
+ }
+ uint32_t lastTransferUs()const{return transferUs;}
+ bool asyncTransfer()const{return frameQueue&&spareFrame&&frameFree;}
+ private:
+ void transfer(const uint16_t* framebuffer){
+  if(!framebuffer||!dma||!io||!done)return;
   const uint8_t coladdr[4]={0,0,1,0x67};
   for(int y=0;y<360;y+=ROWS){
    int h=min(ROWS,360-y),end=y+h-1;
    uint8_t rowaddr[4]={uint8_t(y>>8),uint8_t(y),uint8_t(end>>8),uint8_t(end)};
    if(!param(0x2A,coladdr,4)||!param(0x2B,rowaddr,4))return;
-   const uint16_t* orig=_framebuffer+y*360;
+   const uint16_t* orig=framebuffer+y*360;
    for(int i=0;i<360*h;i++)dma[i]=__builtin_bswap16(orig[i]);
    xSemaphoreTake(done,0);
    if(esp_lcd_panel_io_tx_color(io,0x32002C00,dma,360u*h*2u)!=ESP_OK)return;
@@ -126,6 +172,7 @@ void setupSerial(){
    configured?"configured":"demo",runningDisplay?"canvas initialized":"canvas unavailable");
    Serial.printf("WiFi: %s / backup %s / data %s\n", WiFi.status()==WL_CONNECTED?"connected":"offline",ssid2.length()?"saved":"not saved",latest.fetched?"received":"waiting");
    Serial.printf("Animation perf: draw %lu us / flush %lu us / period %lu us\n", (unsigned long)drawUs,(unsigned long)flushUs,(unsigned long)framePeriodUs);
+   Serial.printf("Pipeline: %s\n",scene.asyncTransfer()?"async double buffer":"synchronous");
    settingsLine="";continue;
   }
   if(settingsLine=="clear"){
@@ -278,7 +325,7 @@ void loop(){
   else Dial::draw(scene,current,readings[current],elapsed,status,paused);
   unsigned b=micros();scene.flush();unsigned c=micros();
   if(animating){
-   drawUs=b-a;flushUs=c-b;
+   drawUs=b-a;flushUs=scene.lastTransferUs();
    if(prevAnimUs&&a-prevAnimUs<150000)framePeriodUs=a-prevAnimUs;
    prevAnimUs=a;
   }else prevAnimUs=0;
