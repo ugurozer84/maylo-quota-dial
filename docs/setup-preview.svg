@@ -46,7 +46,7 @@
   <text x="637" y="91" fill="#e9faf2" font-weight="700" font-size="18">Provider connections</text>
   <text x="637" y="119" fill="#a9c5bc" font-size="13">Official links only · no provider sign-in here</text>
   <g font-size="14" fill="#e9faf2">
-   <rect x="637" y="145" width="250" height="54" rx="10" fill="#112722" stroke="#91b3fc"/><text x="653" y="169" font-weight="700">Gemini · Google AI Ultra</text><text x="653" y="187" fill="#a9c5bc" font-size="12">OpenClaw monthly allowance</text>
+   <rect x="637" y="145" width="250" height="54" rx="10" fill="#112722" stroke="#91b3fc"/><text x="653" y="169" font-weight="700">Gemini · Google AI Ultra</text><text x="653" y="187" fill="#a9c5bc" font-size="12">Official Google plan information</text>
    <rect x="637" y="212" width="250" height="54" rx="10" fill="#112722" stroke="#f0a584"/><text x="653" y="236" font-weight="700">Claude · Usage settings</text><text x="653" y="254" fill="#a9c5bc" font-size="12">Usage in your Claude account</text>
    <rect x="637" y="279" width="250" height="54" rx="10" fill="#112722" stroke="#83eac1"/><text x="653" y="303" font-weight="700">OpenAI · Codex usage</text><text x="653" y="321" fill="#a9c5bc" font-size="12">Allowance in your ChatGPT account</text>
   </g>

@@ -9,6 +9,10 @@ c++ -std=c++17 "$project/tests/controls.cpp" -o "$scratch/controls"
 c++ -std=c++17 -I"$project/MayloQuotaDial" "$project/tests/idle_power.cpp" -o "$scratch/idle"
 c++ -std=c++17 "$project/tests/boot_splash.cpp" -o "$scratch/plain-boot"
 c++ -std=c++17 -D'MAYLO_BOOT_LABEL="YOUR LABEL"' -DEXPECT_CUSTOM_LABEL "$project/tests/boot_splash.cpp" -o "$scratch/custom-boot"
+for test in picker page_order; do
+  c++ -std=c++17 "$project/tests/$test.cpp" -o "$scratch/$test"
+  "$scratch/$test"
+done
 "$scratch/portal"
 "$scratch/portal-voice"
 "$scratch/controls"

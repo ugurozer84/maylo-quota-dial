@@ -24,3 +24,9 @@ relay.json
 
 # Optional voice layout is copied only into a disposable build sketch
 /MayloQuotaDial/partitions.csv
+
+# Never include vendor or private deployments
+/MayloQuotaDial/LocalRemote.h
+/MayloQuotaDial/*Logo.h
+/GeminiLocalStatus.json
+/readings.local.json

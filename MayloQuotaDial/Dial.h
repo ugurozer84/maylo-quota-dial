@@ -12,16 +12,31 @@ inline constexpr unsigned dwell=5000;
 inline constexpr unsigned overviewDwell=8000;
 inline constexpr unsigned fade=1150;
 inline constexpr unsigned progressDuration=1720;
-inline unsigned providerCount(uint8_t mask){mask&=7;return (mask&1?1:0)+(mask&2?1:0)+(mask&4?1:0);}
-inline bool faceEnabled(unsigned face,uint8_t mask){return face<3?(mask&(1u<<face))!=0:face==3&&providerCount(mask)>=2;}
-inline unsigned nextFace(unsigned current,int direction,uint8_t mask){
- for(unsigned i=1;i<=4;i++){unsigned n=(current+(direction>0?i:4-i))%4;if(faceEnabled(n,mask))return n;}return current;
+inline constexpr unsigned providerCount(uint8_t mask){mask&=7;return (mask&1?1:0)+(mask&2?1:0)+(mask&4?1:0);}
+inline constexpr unsigned pageOrder[]={0,1,2,4,3}; // providers, optional server, then AI-only overview
+inline constexpr bool faceEnabled(unsigned face,uint8_t mask,bool health=false){
+ return face<3?(mask&(1u<<face))!=0:face==3?providerCount(mask)>=2:face==4&&health;
 }
-inline unsigned faceRank(unsigned face,uint8_t mask){unsigned n=0;for(unsigned k=0;k<face;k++)if(faceEnabled(k,mask))n++;return n;}
-template<class C> void indicators(C& sc,unsigned face,uint8_t mask,int y,uint16_t active,uint16_t inactive){
- unsigned count=providerCount(mask);if(count>=2)count++;
+inline constexpr unsigned faceCount(uint8_t mask,bool health=false){
+ return providerCount(mask)+(providerCount(mask)>=2?1u:0u)+(health?1u:0u);
+}
+inline constexpr unsigned nextFace(unsigned current,int direction,uint8_t mask,bool health=false){
+ unsigned idx=0;
+ while(idx<5&&pageOrder[idx]!=current)idx++;
+ if(idx==5)idx=direction<0?0u:4u;
+ for(unsigned i=0;i<5;i++){
+  idx=(idx+(direction<0?4:1))%5;
+  if(faceEnabled(pageOrder[idx],mask,health))return pageOrder[idx];
+ }
+ return current;
+}
+inline constexpr unsigned faceRank(unsigned face,uint8_t mask,bool health=false){
+ unsigned n=0;for(auto id:pageOrder){if(id==face)return n;if(faceEnabled(id,mask,health))n++;}return n;
+}
+template<class C> void indicators(C& sc,unsigned face,uint8_t mask,int y,uint16_t active,uint16_t inactive,bool health=false){
+ const unsigned count=faceCount(mask,health),rank=faceRank(face,mask,health);
  int left=180-(int(count)*16-6)/2;
- for(unsigned i=0;i<count;i++)sc.fillRoundRect(left+i*16,y,10,4,2,i==faceRank(face,mask)?active:inactive);
+ for(unsigned i=0;i<count;i++)sc.fillRoundRect(left+i*16,y,10,4,2,i==rank?active:inactive);
 }
 inline uint16_t c565(uint32_t c) {return ((c>>8)&0xF800)|((c>>5)&0x07E0)|((c>>3)&31);}
 inline uint32_t mix(uint32_t a,uint32_t b,float t) {
@@ -107,7 +122,7 @@ template<class C> void lockMark(C& s,int cx,int y,uint16_t color) {
  s.drawLine(cx-4,y+6,cx-4,y+3,color);s.drawLine(cx+4,y+6,cx+4,y+3,color);
  s.drawLine(cx-4,y+3,cx-2,y,color);s.drawLine(cx+4,y+3,cx+2,y,color);s.drawLine(cx-2,y,cx+2,y,color);
 }
-template<class C> void draw(C& screen,int kind,const Reading& input,unsigned clock,const char* status,bool held,bool settled=false,bool locked=false,uint8_t mask=7,unsigned customDwell=0){
+template<class C> void draw(C& screen,int kind,const Reading& input,unsigned clock,const char* status,bool held,bool settled=false,bool locked=false,uint8_t mask=7,unsigned customDwell=0,bool showHealth=false){
  struct Palette{uint32_t edge,inner,track,soft,ink,a,b;const char* name;};
  constexpr Palette p[]={
   {0x071120,0x16294a,0x273958,0x9babca,0xe9f3ff,0x6bb2fc,0xc986ed,"GEMINI"},
@@ -140,10 +155,10 @@ template<class C> void draw(C& screen,int kind,const Reading& input,unsigned clo
  else if(input.second.label[0])std::snprintf(b,sizeof b,"%s / -",input.second.label);
  else b[0]=0;
  if(kind!=0&&b[0])centered(screen,b,180,234,1,2,c565(mix(0,q.b,alpha)));
- indicators(screen,kind,mask,265,c565(mix(0,q.a,alpha)),c565(mix(0,q.track,alpha)));
+ indicators(screen,kind,mask,265,c565(mix(0,q.a,alpha)),c565(mix(0,q.track,alpha)),showHealth);
  centered(screen,status,180,284,1,2,c565(mix(0,q.soft,.85f*alpha)));
 }
-template<class C> void overview(C& sc,const Reading (&r)[3],unsigned clock,const char* status,bool held,bool settled=false,bool locked=false,uint8_t mask=7,unsigned customDwell=0){
+template<class C> void overview(C& sc,const Reading (&r)[3],unsigned clock,const char* status,bool held,bool settled=false,bool locked=false,uint8_t mask=7,unsigned customDwell=0,bool showHealth=false){
  float alpha=held?1.f:(settled?1.f:ease(float(clock)/fade))*ease(float(int(customDwell?customDwell:overviewDwell)-int(clock))/fade);
  float progress=held||settled?1.f:ease(float(clock)/progressDuration);
  uint32_t colors[]={0x6bb2fc,0xf59c7a,0x36d7aa};
@@ -172,7 +187,7 @@ template<class C> void overview(C& sc,const Reading (&r)[3],unsigned clock,const
    centered(sc,label,x,261,1,1,c565(mix(0,0x8fa6af,alpha)));
   }
  }
- indicators(sc,3,mask,284,c565(mix(0,0xeef6f5,alpha)),c565(mix(0,0x344650,alpha)));
+ indicators(sc,3,mask,284,c565(mix(0,0xeef6f5,alpha)),c565(mix(0,0x344650,alpha)),showHealth);
  centered(sc,status,180,301,1,1,c565(mix(0,0x8fa6af,alpha)));
 }
 inline Reading demo(int kind){

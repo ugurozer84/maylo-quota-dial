@@ -15,6 +15,9 @@ public:
   struct Changes {
     NetworkChange primary, backup;
     bool clearBackup = false;
+    NetworkChange extra[3];
+    bool clearExtra[3]{};
+    bool healthEnabled = false;
     bool voiceEnabled = false;
     uint8_t providerMask = 7; // Gemini=1, Claude=2, OpenAI=4
     uint16_t dwellSec[4]{5,5,5,8}; // Gemini, Claude, OpenAI, Overview
@@ -28,6 +31,7 @@ public:
   static inline IPAddress address() { return IPAddress(192,168,4,1); }
 
   void setVoiceEnabled(bool enabled){if(!running_)voiceEnabled_=enabled;}
+  void setExtras(uint8_t savedSlots,bool health){if(!active()){savedSlots_=savedSlots;healthEnabled_=health;}}
   bool setProviderMask(uint8_t mask) {
     if (running_ || mask<1 || mask>7) return false;
     providerMask_=mask; return true;
@@ -141,7 +145,8 @@ private:
   Event event_=Event::None, toStop_=Event::None;
   uint32_t opened_=0, pendingAt_=0;
   bool running_=false, routes_=false;
-  uint8_t providerMask_=7;
+  uint8_t providerMask_=7,savedSlots_=0;
+  bool healthEnabled_=false;
   bool voiceEnabled_=false;
   uint16_t dwellSec_[4]{5,5,5,8};
   String nonce_{};
@@ -216,11 +221,21 @@ private:
   }
   void processSave() {
     if(!csrf())return;
-    if (!callback_ || http_.args()>19) {reply(400,"Invalid setup request.");return;}
+    if (!callback_ || http_.args()>34) {reply(400,"Invalid setup request.");return;}
     Changes change;
     change.primary={http_.arg("ssid"),http_.arg("pass"),http_.arg("open")=="1"};
     change.backup={http_.arg("ssid2"),http_.arg("pass2"),http_.arg("open2")=="1"};
     change.clearBackup=http_.arg("clear2")=="1";
+    bool extrasChanged=false;
+    for(unsigned i=0;i<3;i++){
+      String n=String(i+3);
+      auto& slot=change.extra[i];
+      slot={http_.arg("ssid"+n),http_.arg("pass"+n),http_.arg("open"+n)=="1"};
+      change.clearExtra[i]=http_.arg("clear"+n)=="1";
+      if(!validNetwork(slot)||(change.clearExtra[i]&&slot.ssid.length())){reply(400,"Check the additional Wi-Fi profiles.");return;}
+      extrasChanged|=slot.ssid.length()||change.clearExtra[i];
+    }
+    change.healthEnabled=http_.arg("health")=="1";
     change.providerMask = (http_.arg("gemini")=="1"?1:0) |
                           (http_.arg("claude")=="1"?2:0) |
                           (http_.arg("openai")=="1"?4:0);
@@ -268,7 +283,7 @@ private:
     if(change.relayToken.length()&&!validToken(change.relayToken)){
       reply(400,"The local relay token must contain 24–96 letters, digits, underscores, or dashes.");return;
     }
-    if(!change.primary.ssid.length()&&!change.backup.ssid.length()&&!change.clearBackup&&
+    if(!extrasChanged&&change.healthEnabled==healthEnabled_&&!change.primary.ssid.length()&&!change.backup.ssid.length()&&!change.clearBackup&&
        !change.relayHost.length()&&!change.relayPort&&!change.relayToken.length()&&change.providerMask==providerMask_&&change.voiceEnabled==voiceEnabled_&&!timingsChanged){
       reply(400,"No changes were provided. Blank fields retain saved settings.");return;
     }
@@ -297,11 +312,23 @@ private:
 *{box-sizing:border-box}body{margin:0;background:#081211;color:#e9faf2;font:15px system-ui,sans-serif;line-height:1.45}main{width:min(100% - 32px,650px);margin:28px auto 46px}header{padding:20px 23px;background:radial-gradient(ellipse at 85% 0%,#194d47,#112623 58%);border:1px solid #32544d;border-radius:22px}h1{font-size:31px;letter-spacing:-.06em;margin:5px 0}h2{font-size:16px;margin:0 0 10px}p{color:#a9c5bc;margin:5px 0 14px}.tag{font-size:11px;font-weight:750;letter-spacing:.15em;color:#85f4cf}section,details{padding:16px 20px;margin-top:12px;border-radius:18px;background:#0e201d;border:1px solid #27413c}summary{font-weight:700;cursor:pointer}label{display:block;margin-top:11px;font-size:13px;color:#c9e3da}input:not([type=checkbox]):not([type=hidden]){display:block;width:100%;margin-top:5px;border:1px solid #406058;background:#0a1715;color:#f1fff9;padding:11px 13px;border-radius:10px;font:16px system-ui}input:focus,button:focus,a:focus{outline:2px solid #79e8bc;outline-offset:3px}button{border:0;padding:12px 17px;border-radius:999px;font-weight:800;font-size:14px;cursor:pointer}.save{color:#062518;background:#89efc5}.cancel{color:#c5ded6;background:#192b29}.actions{display:flex;gap:8px;margin:15px 0}.cards{display:grid;gap:7px}.cards a{display:block;padding:11px;border:1px solid #34504a;color:#ddf6ef;border-radius:10px;text-decoration:none}.cards span{display:block;color:#a9c5bc;font-size:12px;margin-top:2px}.g{border-left:4px solid #91b3fc!important}.c{border-left:4px solid #f0a584!important}.o{border-left:4px solid #83eac1!important}small{color:#a9c5bc}.picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.pick{display:flex;align-items:center;justify-content:space-between;gap:4px;margin:0;padding:10px;background:#102925;border:1px solid #3a6157;border-radius:10px;font-weight:700}.pick input{accent-color:#89efc5;width:16px;height:16px;flex:none}.pick:has(input:checked){background:#16382f}.durations{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}.duration{margin:0;padding:10px;border:1px solid #37564e;border-radius:10px;background:#0a1916;font-weight:700}.duration span{display:flex;align-items:center;gap:7px;font-size:12px;color:#a9c5bc}.duration input[type=number]{width:64px;padding:8px;margin-top:5px}@media(max-width:370px){.picker{grid-template-columns:1fr}}
 </style><main><header><span class=tag>LOCAL DEVICE SETUP</span><h1>Maylo Quota Dial</h1><p>Connect the dial to your Wi-Fi and private quota relay. Empty fields keep the existing settings.</p></header><form action=/save method=post autocomplete=off><input type=hidden name=csrf value=")HTML");
     html += nonce_;
-    html += F(R"HTML("><section><h2>01 · Wi-Fi</h2><label>Network name<input name=ssid maxlength=32 placeholder="Keep saved network" autocomplete=off></label><label>Password<input name=pass type=password maxlength=64 autocomplete=new-password placeholder="No saved password shown"></label><label><input type=checkbox name=open value=1> New network is open</label></section><details><summary>02 · Backup Wi-Fi · optional</summary><label>Backup network name<input name=ssid2 maxlength=32 placeholder="Keep saved backup" autocomplete=off></label><label>Backup password<input name=pass2 type=password maxlength=64 autocomplete=new-password></label><label><input type=checkbox name=open2 value=1> New backup network is open</label><label><input type=checkbox name=clear2 value=1> Remove saved backup network</label></details><details><summary>03 · Private quota relay</summary><p>These settings connect only to your relay on your trusted LAN.</p><label>Relay IPv4 address<input name=relay maxlength=15 inputmode=decimal placeholder="Keep saved address" autocomplete=off></label><label>Relay port<input name=port maxlength=5 inputmode=numeric placeholder="Keep saved port" autocomplete=off></label><label>Local relay access token<input name=token type=password maxlength=96 autocomplete=new-password placeholder="Keep saved token"></label></details><section><h2>04 · Providers on the dial</h2><p>Choose at least one. The combined overview appears when two or more are selected.</p><div class=picker>)HTML");
+    html += F(R"HTML("><section><h2>01 · Trusted Wi-Fi</h2><p>Use 2.4 GHz. Only this network may contact the private LAN relay. Add travel or mobile networks below without changing this slot.</p><label>Network name<input name=ssid maxlength=32 placeholder="Keep saved network" autocomplete=off></label><label>Password<input name=pass type=password maxlength=64 autocomplete=new-password placeholder="No saved password shown"></label><label><input type=checkbox name=open value=1> New network is open</label></section><details><summary>02 · Backup Wi-Fi · optional</summary><label>Backup network name<input name=ssid2 maxlength=32 placeholder="Keep saved backup" autocomplete=off></label><label>Backup password<input name=pass2 type=password maxlength=64 autocomplete=new-password></label><label><input type=checkbox name=open2 value=1> New backup network is open</label><label><input type=checkbox name=clear2 value=1> Remove saved backup network</label></details>)HTML");
+    for(unsigned i=3;i<=5;i++){
+      const String n(i);
+      html+="<details><summary>Wi-Fi profile "+n+" · "+((savedSlots_&(1u<<(i-1)))?"saved":"empty")+"</summary>";
+      html+="<label>Network name<input name=ssid"+n+" maxlength=32 autocomplete=off placeholder=\"Keep saved network\"></label>";
+      html+="<label>Password<input name=pass"+n+" type=password maxlength=64 autocomplete=new-password></label>";
+      html+="<label><input type=checkbox name=open"+n+" value=1> New network is open</label>";
+      html+="<label><input type=checkbox name=clear"+n+" value=1> Remove this profile</label></details>";
+    }
+    html+=F(R"HTML(<details><summary>03 · Private quota relay</summary><p>These settings connect only to your relay on your trusted LAN.</p><label>Relay IPv4 address<input name=relay maxlength=15 inputmode=decimal placeholder="Keep saved address" autocomplete=off></label><label>Relay port<input name=port maxlength=5 inputmode=numeric placeholder="Keep saved port" autocomplete=off></label><label>Local relay access token<input name=token type=password maxlength=96 autocomplete=new-password placeholder="Keep saved token"></label></details><section><h2>04 · Providers on the dial</h2><p>Choose at least one. The combined overview appears when two or more are selected.</p><div class=picker>)HTML");
     providerToggle(html,"gemini","Gemini","g",1);
     providerToggle(html,"claude","Claude","c",2);
     providerToggle(html,"openai","OpenAI","o",4);
-    html += F(R"HTML(</div></section><details><summary>05 · Time on each face</summary><p>Choose 3 to 60 seconds per face. Hidden faces keep their timings.</p><div class=durations>)HTML");
+    html+="</div><label><input type=checkbox name=health value=1";
+    if(healthEnabled_)html+=" checked";
+    html+="> Show server health on the dial</label></section>";
+    html += F(R"HTML(<details><summary>05 · Time on each face</summary><p>Choose 3 to 60 seconds per face. Hidden faces keep their timings.</p><div class=durations>)HTML");
 #if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
     html += "<fieldset><legend>Offline voice / Ses</legend><label class='choice'><input type='checkbox' name='voice' value='1'";
     if(voiceEnabled_)html += " checked";
@@ -314,7 +341,7 @@ private:
     html += F(R"HTML(</div></details><div class=actions><button class=save type=submit>Save settings</button></div></form><form action=/cancel method=post><input type=hidden name=csrf value=")HTML");
     html += nonce_;
     html += F(R"HTML("><button class=cancel type=submit>Exit without saving</button></form><section><h2>Provider connections</h2><p>Set these up in the official services on an internet-connected device, not in this portal. No provider login or API key belongs here.</p><div class=cards>
-<a class=g href="https://docs.openclaw.ai/providers/google-ai-ultra-plan#check-your-allowance" target=_blank rel="noopener noreferrer">Gemini · Google AI Ultra<span>OpenClaw monthly allowance, not Gemini app or Antigravity usage</span></a>
+<a class=g href="https://one.google.com/about/google-ai-plans/" target=_blank rel="noopener noreferrer">Gemini · Google AI Ultra<span>Check your Google AI plan; data source is set by your relay.</span></a>
 <a class=c href="https://claude.ai/settings/usage" target=_blank rel="noopener noreferrer">Claude · Usage settings<span>Manage Claude usage in your account</span></a>
 <a class=o href="https://chatgpt.com/codex/settings/usage" target=_blank rel="noopener noreferrer">OpenAI · Codex usage<span>Check remaining allowance in your ChatGPT account</span></a></div></section><p><small>This setup network closes after five minutes. Do not share the password shown on the dial.</small></p></main></html>)HTML");
     http_.send(200,"text/html; charset=utf-8",html);

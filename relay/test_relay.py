@@ -1,93 +1,47 @@
-import secrets
-import json
-import multiprocessing
-import socket
-import time
-import unittest
-from unittest.mock import patch
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+import contextlib, http.client, ipaddress, json, tempfile, threading, time, unittest
+from pathlib import Path
 import quota_relay as r
 
-SAMPLE=secrets.token_urlsafe(32)
-def stub(_):
-    return {'openai':r.pair([r.normalize({'usedPercent':29,'label':'Week'}),
-                             r.normalize({'usedPercent':45,'label':'5h'})])}
-
-def fixture(port, token):
-    import ipaddress
-    with patch.object(r,'collect',stub):
-        r.serve({'bind':'127.0.0.1','port':port,'token':token},[ipaddress.ip_network('127.0.0.1/32')])
-
+TOKEN='ONLY_A_SYNTHETIC_VALUE_1234567890'
 class RelayTest(unittest.TestCase):
-    def test_fields_and_expiry(self):
-        data=r.pair([r.normalize({'usedPercent':29,'label':'Week','resetsAt':1700000060000}),
-                     r.normalize({'usedPercent':45,'label':'5h','secret':'do not copy'})])
-        self.assertEqual(data['first']['remaining'],55)
-        payload=r.wire({'openai':(1700000000,data)},1700000000)
-        self.assertEqual(payload['openai']['second'],{'remaining':71,'label':'WEEK','resetIn':60})
-        self.assertEqual(payload['gemini']['first'],{'label':'MONTH'})
-        self.assertNotIn('secret',json.dumps(payload))
-        self.assertEqual(r.wire({'openai':(1700000000,data)},1700000060)['openai']['second'],{})
-        self.assertEqual(r.wire({'openai':(1700000000,data)},1700000601)['openai']['first'],{})
-        self.assertEqual(r.normalize({'usedPercent':100,'usageKnown':False}),{})
-        self.assertEqual(r.normalize({'usedPercent':100,'label':'not-a-window-label'})['label'],'QUOTA')
-    def test_openclaw_active_google_monthly_only(self):
-        data=r.parse_openclaw_usage({'usage':{'providers':[
-            {'provider':'google','windows':[{'usedPercent':7,'label':'5h'},{'remainingPercent':65,'label':'Month'}]},
-            {'provider':'openai','windows':[{'usedPercent':18,'label':'5h'}]},
-            {'provider':'another-google-provider','windows':[{'remainingPercent':99,'label':'Month'}]}
-        ]}})
-        self.assertEqual(data['gemini']['first']['remaining'],65)
-        self.assertEqual(data['gemini']['first']['label'],'MONTH')
-        self.assertEqual(data['gemini']['second'],{})
-        self.assertEqual(data['openai']['first']['remaining'],82)
-        self.assertEqual(r.parse_openclaw_usage({'usage':{'providers':[{'provider':'google','windows':[{'usedPercent':0,'label':'Week'}]}]}})['gemini']['first'],{})
-    def test_google_published_allowance_label(self):
-        now=1_700_000_000
-        d={'usage':{'providers':[
-            {'provider':'google','windows':[{'label':'Monthly allowance','usedPercent':27.4,'resetAt':1_700_002_143_000}]},
-            {'provider':'google-gemini-cli','windows':[{'label':'Monthly allowance','usedPercent':0}]}
-        ]}}
-        usage=r.parse_openclaw_usage(d)
-        self.assertEqual(r.wire({'gemini':(now,usage['gemini'])},now)['gemini'],{
-            'first':{'remaining':73,'label':'MONTH','resetIn':2143},'second':{}
-        })
-
-    def test_google_helper_stays_opt_in_and_sanitizes_output(self):
-        with patch.object(r,'command') as cmd:
-            self.assertEqual(r.google_monthly_helper({}),{})
-            self.assertEqual(r.google_monthly_helper({'google_usage_command':['relative-checker']}),{})
-            cmd.assert_not_called()
-            cmd.return_value={'present':True,'available':True,'remainingPercent':48.7,
-                              'resetAt':'2030-01-01T08:00:00Z','extra_private_data':'not forwarded'}
-            result=r.google_monthly_helper({'google_usage_command':['/usr/bin/true']})
-            cmd.assert_called_once_with(['/usr/bin/true'],timeout=50)
-            self.assertEqual(result['first']['remaining'],49)
-            self.assertEqual(result['first']['label'],'MONTH')
-            self.assertEqual(result['second'],{})
-            self.assertNotIn('extra_private_data',json.dumps(result))
-            cmd.return_value={'present':True,'available':False,'remainingPercent':48.7}
-            self.assertEqual(r.google_monthly_helper({'google_usage_command':['/usr/bin/true']}),{})
-
-    def test_http(self):
-        with socket.socket() as s:
-            s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-        p=multiprocessing.get_context('spawn').Process(target=fixture,args=(port,SAMPLE))
-        p.start()
-        try:
-            url=f'http://127.0.0.1:{port}/v1/quota'
-            for _ in range(30):
-                try:
-                    with socket.create_connection(('127.0.0.1',port),timeout=.1):break
-                except OSError:time.sleep(.05)
-            with self.assertRaises(HTTPError) as error:
-                urlopen(url,timeout=2)
-            self.assertEqual(error.exception.code,401)
-            with urlopen(Request(url,headers={'Authorization':'Bearer '+SAMPLE}),timeout=2) as response:
-                valid=json.load(response)
-            self.assertEqual(valid['openai']['first']['remaining'],55)
-            self.assertEqual(valid['claude']['first'],{})
-        finally:
-            p.terminate();p.join(3)
+    def test_wire_ignores_private_extra_fields(self):
+        now=1700000001
+        raw={'version':1,'gemini':{'first':{'label':'month','remaining':80,'resetAt':now+100,'private':'never'}},
+             'server':{'status':'ok','updatedAt':now,'cpuPct':0,'ramPct':False,'diskPct':101,'siteUp':True,'host':'never'}}
+        out=r.wire(raw,now)
+        self.assertEqual(out['gemini']['first'],dict(label='MONTH',remaining=80,resetIn=100))
+        self.assertEqual(out['claude'],dict(first={},second={}))
+        self.assertEqual(out['server'],dict(status='ok',updatedAt=now,cpuPct=0,siteUp=True))
+        self.assertNotIn('never',json.dumps(out))
+        self.assertNotIn('server',r.wire(raw,now+701))
+        self.assertFalse(r.wire(raw,now+101)['gemini']['first'])
+    def test_does_not_change_unknown_or_stale_to_zero(self):
+        sample={'version':1,'claude':{'first':{'remaining':False}}}
+        self.assertEqual(r.wire(sample)['claude']['first'],{})
+        sample['claude']['first']['remaining']=0
+        self.assertEqual(r.wire(sample,1700000001,601)['claude']['first'],{})
+        self.assertEqual(r.wire(sample)['claude']['first']['remaining'],0)
+    def test_file_permissions_and_demo(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'data.json'
+            p.write_text('{"version":1,"openai":{"first":{"remaining":73}}}')
+            p.chmod(0o644)
+            self.assertEqual(r.collect({'readings_file':p})['openai']['first'],{})
+            p.chmod(0o600)
+            self.assertEqual(r.collect({'readings_file':p})['openai']['first']['remaining'],73)
+        self.assertTrue(r.collect({},True)['demo'])
+    def test_live_http_contract_and_auth(self):
+        cfg={'bind':'127.0.0.1','port':0,'token':TOKEN}
+        with r.server(cfg,[ipaddress.ip_network('127.0.0.1/32')],True) as s:
+            worker=threading.Thread(target=s.serve_forever);worker.start()
+            try:
+                c=http.client.HTTPConnection('127.0.0.1',s.server_port,timeout=3)
+                c.request('GET','/v1/quota')
+                z=c.getresponse();self.assertEqual(z.status,401);z.read()
+                c.request('GET','/v1/quota',headers={'Authorization':'Bearer '+TOKEN})
+                z=c.getresponse();self.assertEqual(z.status,200);v=json.loads(z.read())
+                self.assertTrue(v['demo']);self.assertIn('server',v)
+                c.request('GET','/root-action',headers={'Authorization':'Bearer '+TOKEN})
+                z=c.getresponse();self.assertEqual(z.status,404);z.read();c.close()
+            finally:s.shutdown();worker.join()
 if __name__=='__main__':unittest.main()

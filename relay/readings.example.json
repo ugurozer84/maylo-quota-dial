@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "gemini": {"first":{"remaining":84,"label":"MONTH","resetIn":864000}},
+  "claude": {"first":{"remaining":66,"label":"5H","resetIn":7200},"second":{"remaining":48,"label":"WEEK","resetIn":172800}},
+  "openai": {"first":{"remaining":72,"label":"5H","resetIn":5400},"second":{"remaining":55,"label":"WEEK","resetIn":259200}},
+  "server":{"status":"ok","updatedAt":1700000000,"cpuPct":24,"ramPct":53,"diskPct":38,"uptimeSec":312345,"siteUp":true}
+}

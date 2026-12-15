@@ -56,6 +56,11 @@ class DeferredVoice {
   bool clearGuardForNextBoot() {
     return needsNewOptIn() && setGuard(false);
   }
+  // A physical quick-settings tap is an explicit opt-in, including when a
+  // previously disabled user preference concealed a guard from an earlier boot.
+  bool prepareExplicitEnableForNextBoot() {
+    auto s=state(); return (s==State::Off || needsNewOptIn()) && setGuard(false);
+  }
  private:
   static constexpr char guardNs[]="maylo-voice";
   std::atomic<State> state_{State::Off};
