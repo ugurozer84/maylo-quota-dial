@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <esp_random.h>
+#include <Preferences.h>
 
 class MayloSetupPortal {
 public:
@@ -44,6 +45,20 @@ public:
     return true;
   }
 
+  static bool validSetupPassword(const char* pass){
+    const auto len=strlen(pass);
+    if(len<12||len>20)return false;
+    for(size_t i=0;i<len;i++){const char c=pass[i];if(!((c>='0'&&c<='9')||(c>='A'&&c<='Z')))return false;}
+    return true;
+  }
+  bool changeSetupPassword(const char* pass){
+    if(running_||!validSetupPassword(pass))return false;
+    Preferences p;
+    if(!p.begin("maylo-setup",false))return false;
+    bool ok=p.putString("ap-pass",pass)==strlen(pass);
+    p.end();return ok;
+  }
+
   bool begin(SaveFn save, void* context = nullptr) {
     if (running_ || !save) return false;
     callback_ = save; context_ = context; event_ = Event::None;
@@ -58,7 +73,18 @@ public:
     nonce_ = nonce;
     explicit_erase(nonce, sizeof(nonce));
     snprintf(ssid_, sizeof(ssid_), "MAYLO-SETUP-%06lX", (unsigned long)suffix);
-    hexRandom(pass_, 12);
+    // Generate once using enabled radio entropy, then reuse across setup sessions.
+    Preferences access;
+    if(!access.begin("maylo-setup",false)){stop(Event::StartFailed);return false;}
+    String saved=access.getString("ap-pass","");
+    bool valid=validSetupPassword(saved.c_str());
+    if(valid)memcpy(pass_,saved.c_str(),saved.length()+1);
+    else{
+      hexRandom(pass_,12);
+      valid=access.putString("ap-pass",pass_)==12;
+    }
+    access.end();
+    if(!valid){stop(Event::StartFailed);return false;}
     if (!WiFi.softAPConfig(address(),address(),IPAddress(255,255,255,0)) ||
         !WiFi.softAP(ssid_,pass_,6,false,1,false,WIFI_AUTH_WPA2_PSK,WIFI_CIPHER_TYPE_CCMP)) {
       stop(Event::StartFailed);
@@ -150,7 +176,7 @@ private:
   bool voiceEnabled_=false;
   uint16_t dwellSec_[4]{5,5,5,8};
   String nonce_{};
-  char ssid_[28]{}, pass_[13]{};
+  char ssid_[28]{}, pass_[21]{};
 
   static void explicit_erase(char* ptr,size_t len) {
     volatile char* p=ptr; while(len--) *p++=0;

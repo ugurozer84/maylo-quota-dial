@@ -15,17 +15,18 @@ inline bool started=false;
 inline const sr_cmd_t phrases[]={
   {0,"Gemini"},{0,"Gem in eye"},{0,"Jem in eye"},{0,"Jem in ay"},{0,"Jem ee nye"},
   {1,"Claude"},{1,"Clawed"},
-  {2,"Open A I"},{2,"Open eye"}
+  {2,"Open A I"},{2,"Open eye"},
+  {4,"Server health"}
 };
 inline void event(sr_event_t event,int face,int){
   if(!listening.load()) return;
-  if(event==SR_EVENT_COMMAND&&face>=0&&face<3)pending.store(face);
+  if(event==SR_EVENT_COMMAND&&face>=0&&(face<3||face==4))pending.store(face);
   if(event==SR_EVENT_COMMAND||event==SR_EVENT_TIMEOUT)ESP_SR.setMode(SR_MODE_COMMAND);
 }
 inline bool begin(){
   if(started)return true;
   const auto* model=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_ANY,"model");
-  // Require a model partition large enough for the pinned Arduino dependency; reject erased/missing slots.
+  // Official Arduino 3.3.12 model is 3,340,296 bytes. Decline erased/missing slots.
   uint32_t head=0xffffffff;
   if(!model||model->size<3340296u||esp_partition_read(model,0,&head,sizeof(head))!=ESP_OK||head==0xffffffff||head==0)
     return false;

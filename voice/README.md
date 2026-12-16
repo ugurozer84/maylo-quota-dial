@@ -2,7 +2,7 @@
 
 The normal build has **no microphone runtime** and uses its existing partition layout. This optional build adds local Espressif ESP-SR command recognition for the DFR1221's onboard microphone. It is off on first boot and remains off until you enter Wi-Fi setup, open **Time on each face**, check **Offline voice / Ses**, and save. Previously saved voice preferences are honored only by voice-capable firmware.
 
-With the engine ready, say **Gemini**, **Claude**, or **Open A I** to focus the corresponding enabled face for about 20 seconds. Short tested aliases include “Gem in eye,” “Clawed,” and “Open eye”; pronunciation and room acoustics affect recognition. A selected disabled provider never becomes visible. Voice pauses while the screen is locked, a touch gesture is in progress, or setup is open. The normal swipe/tap controls continue to work. The recognition pipeline runs on the device: audio is processed in RAM, not recorded, uploaded, or sent to any inference API.
+With the engine ready, say **Gemini**, **Claude**, **Open A I**, or **Server health** to focus the corresponding enabled face for about 20 seconds. Short tested aliases include “Gem in eye,” “Clawed,” and “Open eye”; pronunciation and room acoustics affect recognition. A selected disabled provider never becomes visible. Voice pauses while the screen is locked, a touch gesture is in progress, or setup is open. The normal swipe/tap controls continue to work. The recognition pipeline runs on the device: audio is processed in RAM, not recorded, uploaded, or sent to any inference API.
 
 Voice starts only after a stable dial is rendering. It checks available internal memory and PSRAM, requires a valid model partition, and uses a boot guard. After an initialization failure, low-memory refusal, timeout, or interrupted startup, an explicit portal opt-in is needed to retry. Avoid turning it back on repeatedly after a failure without identifying the cause.
 
@@ -14,7 +14,7 @@ Voice starts only after a stable dial is rendering. It checks available internal
 
 ## Build in a separate working directory
 
-Install the same dependencies and run `tools/generate_panel_init.py` as in the [hardware build](../README.md#hardware-build). That command produces the locally generated panel header that the sketch needs; do not distribute the header or vendor archive. Use Espressif Arduino core **3.3.12** and the ESP_SR bundled with that core. From the repository root:
+Install the same dependencies and run `tools/generate_panel_init.py` as in the [hardware build](../README.md#2a-build-for-dfr1221). That command produces the locally generated panel header that the sketch needs; do not distribute the header or vendor archive. Use Espressif Arduino core **3.3.12** and the ESP_SR bundled with that core. From the repository root:
 
 ```sh
 VOICE_WORK="$(mktemp -d)"

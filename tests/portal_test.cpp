@@ -70,7 +70,7 @@ int main(){
  assert(w.code==200&&saves==1&&p.active());
  testMilliseconds+=899;p.handle();assert(p.active());
  testMilliseconds++;p.handle();assert(!p.active()&&WiFi.current==WIFI_STA&&p.takeEvent()==Event::Saved);
- assert(p.begin(save,&saves)&&String(p.passphrase())!=p1);
+ assert(p.begin(save,&saves)&&String(p.passphrase())==p1);
  w.request("/",HTTP_GET);
 #if defined(MAYLO_ENABLE_VOICE) && MAYLO_ENABLE_VOICE
  assert(w.response.find("name='voice' value='1' checked")!=String::npos);
@@ -79,6 +79,10 @@ int main(){
 #endif
  testMilliseconds+=Portal::lifetimeMs;p.handle();
  assert(p.takeEvent()==Event::Expired&&!p.active());
+ assert(!p.changeSetupPassword("weak"));
+ assert(p.changeSetupPassword("FIXTUREONE12"));
+ assert(p.begin(save,&saves)&&String(p.passphrase())=="FIXTUREONE12");
+ assert(!p.changeSetupPassword("FIXTURETWO12"));p.cancel();
  assert(p.begin(save,&saves));p.cancel();assert(p.takeEvent()==Event::Cancelled&&!p.active());
  WiFi.accept=false;assert(!p.begin(save,&saves)&&p.takeEvent()==Event::StartFailed);
 }

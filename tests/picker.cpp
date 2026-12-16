@@ -1,7 +1,9 @@
 #include "../MayloQuotaDial/WiFiPanel.h"
 #include "../MayloQuotaDial/QuickPanel.h"
 #include "../MayloQuotaDial/TouchGesture.h"
+#include "../MayloQuotaDial/TouchWiFi.h"
 #include <cassert>
+#include <string>
 int main(){
  TouchGesture g;
  assert(g.sample(true,180,60,100)==TouchGesture::Started);
@@ -18,9 +20,20 @@ int main(){
  assert(hit(180,199,sparse)==none);
  assert(hit(180,114,sparse)==none);
  assert(hit(40,95,sparse)==none);
- assert(hit(180,280,sparse)==setup);
+ assert(hit(180,280,sparse)==none);
+ assert(hit(120,280,sparse)==search);
+ assert(hit(230,280,sparse)==setup);
  assert(hit(180,315,sparse)==back);
  assert(nextSaved(0,sparse)==1&&nextSaved(1,sparse)==4&&nextSaved(4,sparse)==0);
+ assert(TouchWiFi::keyboard(41,114,0,false).value=='q');
+ assert(TouchWiFi::keyboard(41,114,0,true).value=='Q');
+ assert(TouchWiFi::keyboard(41,114,1,false).value=='1');
+ assert(TouchWiFi::keyboard(41,114,2,false).value=='[');
+ assert(TouchWiFi::keyboard(180,280,0,false).kind==TouchWiFi::Hit::Join);
+ assert(TouchWiFi::validPassword("PASS-001"));
+ assert(!TouchWiFi::validPassword("tooshrt"));
+ assert(TouchWiFi::validPassword(std::string(64,'f').c_str()));
+ assert(!TouchWiFi::validPassword(std::string(64,'z').c_str()));
  TouchGesture h;
  assert(h.sample(true,180,180,500)==TouchGesture::Started);
  assert(h.sample(true,180,180,3500)==TouchGesture::ToggleHold);

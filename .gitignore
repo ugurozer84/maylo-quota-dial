@@ -30,3 +30,10 @@ relay.json
 /MayloQuotaDial/*Logo.h
 /GeminiLocalStatus.json
 /readings.local.json
+
+# Environment and private TLS materials never belong in release assets
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx

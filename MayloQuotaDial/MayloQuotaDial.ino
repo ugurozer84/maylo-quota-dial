@@ -1,8 +1,16 @@
 #include <Arduino_GFX_Library.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <time.h>
+#if __has_include("LocalRemote.h")
+#include "LocalRemote.h" // excluded from Git
+#endif
+#ifndef MAYLO_REMOTE_ENABLED
+#define MAYLO_REMOTE_ENABLED 0
+#endif
 #include <Preferences.h>
 #include <Wire.h>
 #include <esp_heap_caps.h>
@@ -10,6 +18,7 @@
 #include "TouchGesture.h"
 #include "QuickPanel.h"
 #include "WiFiPanel.h"
+#include "TouchWiFi.h"
 #include "SetupPortal.h"
 #include "DeferredVoice.h"
 #include "VoicePriority.h"
@@ -49,7 +58,9 @@ class QuotaCanvas : public Arduino_Canvas {
    }
   }
  }
- static constexpr int ROWS=72;
+ // Smaller DMA strips reserve 34 KiB less internal SRAM. TLS record buffers
+ // require internal, contiguous storage even though the main canvas uses PSRAM.
+ static constexpr int ROWS=24;
  static bool colorDone(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t*,void* user){
   BaseType_t wake=pdFALSE;
   xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(user),&wake);
@@ -200,6 +211,7 @@ struct Snapshot { Dial::Reading readings[3]; ServerHealth server; uint32_t recei
 String ssid, password, ssid2, password2, settingsLine;
 String wifiSsid[5],wifiPass[5];
 std::atomic<unsigned> wifiSlot{0},requestedSlot{0};
+unsigned bootProfile=0;
 uint8_t wifiSavedMask(){
  uint8_t m=0;for(unsigned i=0;i<5;i++)if(wifiSsid[i].length())m|=1u<<i;
  return m;
@@ -208,6 +220,21 @@ IPAddress relay;
 uint16_t relayPort=8776;
 char token[97]="";
 std::atomic<unsigned> quotaRoute{0};
+enum QuotaLink { Q_WAIT,Q_WIFI,Q_CLOCK,Q_DNS,Q_CONNECT,Q_AUTH,Q_HTTP,Q_FORMAT,Q_LAN,Q_HTTPS };
+std::atomic<unsigned> quotaLink{Q_WAIT};
+std::atomic<int> quotaHttp{0};
+std::atomic<int> quotaTls{0};
+const char* quotaLinkLabel(){
+ switch(quotaLink.load()){
+  case Q_WIFI:return "WIFI OFFLINE";case Q_CLOCK:return "SYNCING CLOCK";
+  case Q_DNS:return "DNS FAILED";case Q_CONNECT:return "RELAY CONNECT";
+  case Q_AUTH:return "AUTH FAILED";case Q_HTTP:return "HTTP ERROR";
+  case Q_FORMAT:return "DATA INVALID";case Q_LAN:return "LAN LIVE";
+  case Q_HTTPS:return "HTTPS LIVE";default:return "CONNECTING";
+ }
+}
+constexpr time_t minTrustedClock=1700000000; // Reject an unsynchronized RTC before TLS.
+
 bool configured=false, runningDisplay=false, overlong=false, paused=false, restartQueued=false;
 unsigned shownSince=0, lastFrame=0, current=0;
 TouchGesture gesture;
@@ -241,6 +268,7 @@ bool loadConfig(){
   wifiPass[i]=prefs.getString(("pass"+n).c_str(),"");
  }
  healthEnabled=prefs.getBool("health",MAYLO_HEALTH_DEFAULT);
+ bootProfile=prefs.getUChar("wifi-pick",0);
  bool parsed=relay.fromString(prefs.getString("relay",""));
  relayPort=prefs.getUShort("port",8776);
  String t=prefs.getString("token","");
@@ -264,7 +292,8 @@ void setupSerial(){
    Serial.printf("WiFi: %s / backup %s / data %s\n", WiFi.status()==WL_CONNECTED?"connected":"offline",ssid2.length()?"saved":"not saved",latest.fetched?"received":"waiting");
    Serial.printf("WiFi profiles: %u saved / slot %u active\n",__builtin_popcount(wifiSavedMask()),WiFi.status()==WL_CONNECTED?wifiSlot.load():0);
    if(dataLock&&xSemaphoreTake(dataLock,pdMS_TO_TICKS(30))==pdTRUE){Serial.printf("Server face: %s / status %u / timestamp %s\n",healthEnabled?"enabled":"disabled",latest.server.status,latest.server.updated>=1700000000?"received":"missing");xSemaphoreGive(dataLock);}
-   Serial.printf("Data route: %s\n",quotaRoute.load()==1?"LAN":"waiting");
+   Serial.printf("TLS heap: free %lu / largest %lu\n",(unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+   Serial.printf("Data route: %s / %s / HTTP=%d TLS=%d\n",quotaRoute.load()==2?"HTTPS remote":quotaRoute.load()==1?"LAN":"waiting",quotaLinkLabel(),quotaHttp.load(),quotaTls.load());
    Serial.printf("Animation perf: draw %lu us / flush %lu us / period %lu us\n", (unsigned long)drawUs,(unsigned long)flushUs,(unsigned long)framePeriodUs);
    Serial.printf("Pipeline: %s\n",scene.asyncTransfer()?"async double buffer":"synchronous");
    Serial.printf("Touch events: swipe %lu / lock %lu / unlock %lu / %s\n",(unsigned long)swipes,(unsigned long)locks,(unsigned long)unlocks,paused?"locked":"unlocked");
@@ -282,6 +311,10 @@ void setupSerial(){
   }
   JsonDocument j;
   bool parsedJson=!deserializeJson(j,settingsLine);
+  if(parsedJson&&j["setupApPassword"].is<const char*>()){
+   bool ok=portal.changeSetupPassword(j["setupApPassword"].as<const char*>());
+   Serial.println(ok?"setup AP password saved":"setup AP password rejected");settingsLine="";continue;
+  }
   if(parsedJson&&j["backup"]==true){
    const char* alt=j["ssid"]|"",*pwd=j["pass"]|"";
    bool good=strlen(alt)>0&&strlen(alt)<=32&&strlen(pwd)<=64&&prefs.begin("quota-dial",false);
@@ -327,13 +360,15 @@ void metric(JsonVariantConst j,Dial::Metric& m){
 // Share the exact existing parse/validation for local and authenticated HTTPS reads.
 bool quotaFetch(NetworkClient& client,const String& url,const char* auth,unsigned route){
  HTTPClient http;
- if(!http.begin(client,url))return false;
- http.setConnectTimeout(route==2?3500:2500);
- http.setTimeout(route==2?3500:2500);
+ if(!http.begin(client,url)){if(route==2)quotaLink.store(Q_CONNECT);return false;}
+ http.setConnectTimeout(route==2?9000:2500);
+ http.setTimeout(route==2?9000:2500);
  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
  http.addHeader("Authorization",String("Bearer ")+auth);
  bool ok=false;
- if(http.GET()==200&&http.getSize()>0&&http.getSize()<=2400){
+ int code=http.GET();
+ quotaHttp.store(code);quotaLink.store(code==401?Q_AUTH:code<0?Q_CONNECT:code!=200?Q_HTTP:Q_FORMAT);
+ if(code==200&&http.getSize()>0&&http.getSize()<=2400){
   JsonDocument doc;
   const String payload=http.getString();
   if(payload.length()<=2400&&!deserializeJson(doc,payload)&&doc["version"]==1){
@@ -358,25 +393,29 @@ bool quotaFetch(NetworkClient& client,const String& url,const char* auth,unsigne
     if(sv["siteUp"].is<bool>())sh.site=sv["siteUp"].as<bool>();
     if(sv["uptimeSec"].is<uint32_t>()){sh.uptime=sv["uptimeSec"].as<uint32_t>();sh.hasUptime=true;}
     snap.received=millis();snap.fetched=true;snap.demo=doc["demo"]==true;
-    if(xSemaphoreTake(dataLock,pdMS_TO_TICKS(100))==pdTRUE){latest=snap;xSemaphoreGive(dataLock);quotaRoute.store(route);ok=true;}
+    if(xSemaphoreTake(dataLock,pdMS_TO_TICKS(100))==pdTRUE){latest=snap;xSemaphoreGive(dataLock);quotaRoute.store(route);quotaLink.store(route==2?Q_HTTPS:Q_LAN);ok=true;}
    }
   }
  }
  http.end();return ok;
 }
 bool localRelayReachable(){
- // Avoid sending the LAN credential to another Wi-Fi network with a recycled private address.
- if(password.isEmpty()||WiFi.SSID()!=ssid)return false;
+ // Only the explicitly provisioned primary network may receive this LAN bearer.
+ if(wifiSlot.load()!=1||password.isEmpty()||WiFi.SSID()!=ssid)return false;
+ wifi_ap_record_t ap{};
+ if(esp_wifi_sta_get_ap_info(&ap)!=ESP_OK)return false;
+ const auto mode=ap.authmode;
+ if(mode!=WIFI_AUTH_WPA2_PSK&&mode!=WIFI_AUTH_WPA_WPA2_PSK&&mode!=WIFI_AUTH_WPA3_PSK&&mode!=WIFI_AUTH_WPA2_WPA3_PSK)return false;
  uint32_t mask=uint32_t(WiFi.subnetMask());
  return mask!=0&&(uint32_t(WiFi.localIP())&mask)==(uint32_t(relay)&mask);
 }
 void quotaWorker(void*){
  WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(false);WiFi.persistent(false);
- unsigned slot=0,lastGood=0,attempt=0,next=0,lastNtp=0;
  const uint8_t saved=wifiSavedMask();
+ unsigned slot=bootProfile<5&&(saved&(1u<<bootProfile))?bootProfile:0,lastGood=slot,attempt=0,next=0,lastNtp=0;
  bool wasConnected=false,ntpStarted=false;
  auto startSlot=[&](unsigned i){
-  slot=i;wifiSlot.store(i+1);WiFi.disconnect(false,false);
+  slot=i;quotaLink.store(Q_WAIT);wifiSlot.store(i+1);WiFi.disconnect(false,false);
   WiFi.begin(wifiSsid[i].c_str(),wifiPass[i].c_str());
   attempt=millis();
  };
@@ -398,7 +437,8 @@ void quotaWorker(void*){
    }
   }
   bool connected=WiFi.status()==WL_CONNECTED&&WiFi.SSID()==wifiSsid[slot];
-  if(connected&&!wasConnected){lastGood=slot;next=0;ntpStarted=false;quotaRoute.store(0);}
+  if(connected&&!wasConnected){lastGood=slot;next=0;ntpStarted=false;quotaRoute.store(0);quotaLink.store(Q_WAIT);configTime(0,0,"time.cloudflare.com","time.google.com","pool.ntp.org");ntpStarted=true;lastNtp=millis();}
+  if(!connected)quotaLink.store(Q_WIFI);
   if(!connected&&wasConnected){quotaRoute.store(0);startSlot(lastGood);}
   if(!connected&&millis()-attempt>=9000){
    startSlot(WiFiPanel::nextSaved(slot,saved));
@@ -406,7 +446,7 @@ void quotaWorker(void*){
   wasConnected=connected;
   if(connected&&refreshRelay.exchange(false))next=0;
   if(WiFi.status()==WL_CONNECTED&&int32_t(millis()-next)>=0){
-    if((!ntpStarted||millis()-lastNtp>=30000)&&time(nullptr)<1700000000){
+    if((!ntpStarted||millis()-lastNtp>=30000)&&time(nullptr)<minTrustedClock){
      configTime(0,0,"time.cloudflare.com","time.google.com","pool.ntp.org");
      ntpStarted=true;lastNtp=millis();
     }
@@ -415,7 +455,32 @@ void quotaWorker(void*){
     WiFiClient client;
     ok=quotaFetch(client,"http://"+relay.toString()+":"+String(relayPort)+"/v1/quota",token,1);
    }
-   next=millis()+30000;
+#if MAYLO_REMOTE_ENABLED
+   if(!ok&&String(MAYLO_REMOTE_URL).startsWith("https://")&&MayloSetupPortal::validToken(MAYLO_REMOTE_TOKEN)&&strlen(MAYLO_REMOTE_CA)>0){
+    if(time(nullptr)>=minTrustedClock){
+     const String remote=MAYLO_REMOTE_URL;
+     const int first=8,last=remote.indexOf('/',first);
+     const String authority=last<0?remote.substring(first):remote.substring(first,last);
+     const int colon=authority.indexOf(':');
+     const String host=colon<0?authority:authority.substring(0,colon);
+     IPAddress ip;
+     const bool dnsOk=host.length()&&authority.indexOf('@')<0&&WiFi.hostByName(host.c_str(),ip)==1;
+     if(!dnsOk){quotaLink.store(Q_DNS);next=millis()+5000;vTaskDelay(pdMS_TO_TICKS(500));continue;}
+     quotaLink.store(Q_CONNECT);
+     WiFiClientSecure secure;
+     secure.setCACert(MAYLO_REMOTE_CA);
+     secure.setHandshakeTimeout(12);
+     ok=quotaFetch(secure,MAYLO_REMOTE_URL,MAYLO_REMOTE_TOKEN,2);
+     if(!ok){char reason[80]{};quotaTls.store(secure.lastError(reason,sizeof reason));Serial.printf("Quota HTTPS HTTP=%d TLS=%d / heap=%lu largest=%lu\n",quotaHttp.load(),quotaTls.load(),(unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));}
+    }else{
+     quotaLink.store(Q_CLOCK);next=millis()+2000;
+     vTaskDelay(pdMS_TO_TICKS(500));
+     continue;
+    }
+   }
+#endif
+   if(!ok&&quotaLink.load()==Q_WAIT)quotaLink.store(Q_CONNECT);
+   next=millis()+(ok?30000:8000);
   }
   vTaskDelay(pdMS_TO_TICKS(500));
  }
@@ -542,8 +607,175 @@ void showQuickSettings(){
  const bool justRequested=refreshTappedAt&&millis()-refreshTappedAt<2500;
  Dial::centered(scene,justRequested?(WiFi.status()==WL_CONNECTED?"REFRESH REQUESTED":"WIFI OFFLINE"):
    "REFRESH STATS",180,288,1,1,accent);
- Dial::centered(scene,quickRestartAt?"RESTARTING":quickSaveFailed?"SAVE FAILED":"SWIPE UP / BACK",180,317,1,1,quickSaveFailed?Dial::c565(0xff9c78):soft);
+ Dial::centered(scene,quickRestartAt?"RESTARTING":quickSaveFailed?"SAVE FAILED":quotaLinkLabel(),180,317,1,1,quickSaveFailed?Dial::c565(0xff9c78):soft);
  scene.flush();
+}
+enum class Wizard : uint8_t {Off, Waiting, Scan, Results, Password, Replace, Joining, Saved};
+Wizard wizard=Wizard::Off;
+struct ScanNet { String name; int32_t rssi=0; bool locked=true; };
+ScanNet scanNets[24];
+unsigned scanCount=0,scanPage=0,keyPage=0,chosenSlot=0;
+bool keyUpper=false,keyShow=false,chosenLocked=true;
+String chosenName;
+char keyPass[65]{};
+unsigned keyLen=0;
+uint32_t wizardSince=0;
+const char* wizardMessage="";
+void clearKey(){
+ volatile char* p=keyPass;for(unsigned i=0;i<sizeof(keyPass);i++)p[i]=0;
+ keyLen=0;keyShow=false;
+}
+void finishWizard(){
+ if(wizard==Wizard::Scan){esp_wifi_scan_stop();WiFi.scanDelete();}
+ clearKey();chosenName="";wizard=Wizard::Off;setupRequested.store(false);lastQuickDraw=0;
+}
+void startWizard(uint32_t now){
+ clearKey();scanCount=0;scanPage=0;wizardMessage="";wizard=Wizard::Waiting;
+ wizardSince=now;setupRequested.store(true);lastQuickDraw=0;
+}
+bool saveWizardSlot(){
+ if(chosenSlot<1||chosenSlot>5||chosenName.isEmpty())return false;
+ if(!prefs.begin("quota-dial",false))return false;
+ const String idx=chosenSlot==1?String(""):String(chosenSlot);
+ const String ssidKey=String("ssid")+idx,passKey=String("pass")+idx;
+ const auto old=prefs.getString(passKey.c_str(),"");
+ bool success=keyLen?prefs.putString(passKey.c_str(),keyPass)==keyLen:
+    (!prefs.isKey(passKey.c_str())||prefs.remove(passKey.c_str()));
+ if(success){
+  success=prefs.putString(ssidKey.c_str(),chosenName)==chosenName.length();
+  if(!success){
+   if(old.length())prefs.putString(passKey.c_str(),old);else prefs.remove(passKey.c_str());
+  }
+ }
+ if(success)prefs.putUChar("wifi-pick",uint8_t(chosenSlot-1));
+ prefs.end();return success;
+}
+void joinWizard(uint32_t now){
+ WiFi.disconnect(false,false);
+ keyShow=false;WiFi.begin(chosenName.c_str(),keyLen?keyPass:nullptr);
+ wizard=Wizard::Joining;wizardSince=now;wizardMessage="";lastQuickDraw=0;
+}
+void wizardTick(uint32_t now){
+ if(wizard!=Wizard::Saved&&now-idlePower.lastInteraction>=180000u){
+  if(wizard==Wizard::Joining)WiFi.disconnect(false,false);
+  finishWizard();return;
+ }
+ if(wizard==Wizard::Waiting){
+  if(workerStarted&&!workerQuiescent.load()){
+   if(now-wizardSince>28000){wizardMessage="RADIO BUSY - RETRY";wizard=Wizard::Results;}
+   return;
+  }
+  WiFi.mode(WIFI_STA);WiFi.scanDelete();
+  if(WiFi.scanNetworks(true,false)==WIFI_SCAN_FAILED){wizard=Wizard::Results;wizardMessage="SCAN FAILED";}
+  else {wizard=Wizard::Scan;wizardSince=now;}
+ }else if(wizard==Wizard::Scan){
+  const int n=WiFi.scanComplete();
+  if(n==WIFI_SCAN_RUNNING&&now-wizardSince<20000)return;
+  if(n>0)for(int i=0;i<n&&scanCount<24;i++){
+   String name=WiFi.SSID(i);if(!name.length()||name.length()>32)continue;
+   bool locked=WiFi.encryptionType(i)!=WIFI_AUTH_OPEN;
+   bool downgrade=false;
+   if(!locked)for(unsigned j=0;j<5;j++)if(wifiSsid[j]==name&&wifiPass[j].length()){downgrade=true;break;}
+   if(downgrade)continue;
+   int existing=-1;for(unsigned j=0;j<scanCount;j++)if(scanNets[j].name==name&&scanNets[j].locked==locked)existing=int(j);
+   if(existing>=0){if(WiFi.RSSI(i)>scanNets[existing].rssi)scanNets[existing].rssi=WiFi.RSSI(i);}
+   else scanNets[scanCount++]={name,WiFi.RSSI(i),locked};
+  }
+  for(unsigned i=1;i<scanCount;i++)for(unsigned j=i;j&&scanNets[j].rssi>scanNets[j-1].rssi;j--)std::swap(scanNets[j],scanNets[j-1]);
+  if(n==WIFI_SCAN_RUNNING)esp_wifi_scan_stop();
+  WiFi.scanDelete();wizard=Wizard::Results;wizardMessage=scanCount?"":n<0?"SCAN FAILED - RETRY":"NO NETWORKS FOUND";
+ }else if(wizard==Wizard::Joining){
+  if(WiFi.status()==WL_CONNECTED&&WiFi.SSID()==chosenName&&uint32_t(WiFi.localIP())!=0){
+   if(saveWizardSlot()){clearKey();wizard=Wizard::Saved;wizardSince=now;}
+   else{clearKey();wizard=Wizard::Password;wizardMessage="SAVE FAILED - RETRY";WiFi.disconnect(false,false);}
+  }else if(now-wizardSince>16000){
+   WiFi.disconnect(false,false);clearKey();wizard=Wizard::Password;wizardMessage="COULD NOT JOIN - RETRY";
+  }
+ }else if(wizard==Wizard::Saved&&now-wizardSince>=1400){Serial.flush();ESP.restart();}
+}
+void showWizard(){
+ scene.radialBackground(0x060d17,0x153747,1.f);
+ auto white=Dial::c565(0xeefaff),soft=Dial::c565(0x9bbcca),mint=Dial::c565(0x6bf0c7),warn=Dial::c565(0xffa891);
+ auto text=[&](const char* t,int x,int y,uint16_t color){Dial::centered(scene,t,x,y,1,1,color);};
+ auto box=[&](int x,int y,int w,int h,const char* t,bool focus=false){
+  scene.fillRoundRect(x,y,w,h,7,Dial::c565(focus?0x186b59:0x203f50));
+  text(t,x+w/2,y+(h-7)/2,focus?mint:white);
+ };
+ auto raw=[&](const String& v,int x,int y){
+  scene.setTextSize(1,1);scene.setTextColor(white);scene.setCursor(x,y);
+  const unsigned limit=x>70?28:39; for(unsigned i=0;i<v.length()&&i<limit;i++){unsigned char c=v[i];if(c>=32&&c<127)scene.write(c);else if((c&0xc0)!=0x80)scene.write('?');}
+ };
+ const char* title=wizard==Wizard::Password?"WI-FI PASSWORD":wizard==Wizard::Replace?"REPLACE PROFILE":wizard==Wizard::Joining?"CONNECTING":wizard==Wizard::Saved?"NETWORK SAVED":"SEARCH WI-FI";
+ Dial::centered(scene,title,180,42,2,2,white);
+ if(wizard==Wizard::Password){
+  raw(chosenName,95,68);
+  scene.fillRoundRect(47,81,266,25,7,Dial::c565(0x172b3b));
+  String shown;for(unsigned i=keyLen>34?keyLen-34:0;i<keyLen;i++)shown+=keyShow?keyPass[i]:'*';
+  raw(shown,56,90);
+  if(wizardMessage[0])text(wizardMessage,180,105,warn);
+  const int starts[]={40,54,82};
+  for(int r=0;r<3;r++)for(int i=0;i<10;i++){
+   int x=starts[r]+28*i,y=112+36*r;if(x>307)break;
+   auto h=TouchWiFi::keyboard(x+2,y+2,keyPage,keyUpper);if(h.kind!=TouchWiFi::Hit::Key)continue;
+   scene.fillRoundRect(x,y,26,32,5,Dial::c565(0x203f50));
+   char t[]={h.value,0};scene.setTextSize(2,2);scene.setCursor(x+8,y+9);scene.setTextColor(white);scene.print(t);
+  }
+  box(53,223,60,32,keyPage==0?"123":keyPage==1?"#+=":"ABC");box(114,223,52,32,keyUpper?"UPPER":"SHIFT");
+  box(167,223,55,32,"SPACE");box(223,223,83,32,"DELETE");
+  box(64,264,64,32,keyShow?"HIDE":"SHOW");box(139,264,152,32,chosenLocked?"CONNECT":"JOIN OPEN WI-FI",true);
+ }else if(wizard==Wizard::Results){
+  for(unsigned row=0;row<5;row++){
+   unsigned i=scanPage*5+row;if(i>=scanCount)break;int y=76+34*row;
+   box(49,y,262,30,"");raw(scanNets[i].name,61,y+11);
+   text(scanNets[i].locked?"LOCK":"OPEN",279,y+11,soft);
+  }
+  if(wizardMessage[0])text(wizardMessage,180,171,warn);
+  box(64,260,60,34,"PREV");box(126,260,108,34,"RESCAN",true);box(236,260,60,34,"NEXT");
+ }else if(wizard==Wizard::Replace){
+  text("CHOOSE A SLOT TO REPLACE",180,70,warn);
+  for(unsigned i=1;i<5;i++){int y=88+41*(i-1);box(54,y,252,34,"");raw(wifiSsid[i],67,y+13);}
+ }else{
+  text(wizard==Wizard::Waiting?"WAITING FOR RADIO":wizard==Wizard::Scan?"LOOKING FOR 2.4 GHZ NETWORKS":wizard==Wizard::Joining?"TESTING WI-FI BEFORE SAVING":"RECONNECTING WITH SAVED PROFILE",180,168,mint);
+ }
+ if(wizard!=Wizard::Saved)box(103,301,154,32,"CANCEL / BACK");
+ scene.flush();
+}
+void wizardTap(int x,int y,uint32_t now){
+ if(y>=301&&y<334&&x>=103&&x<257&&wizard!=Wizard::Saved){
+  if(wizard==Wizard::Password||wizard==Wizard::Replace){clearKey();wizard=Wizard::Results;wizardMessage="";}
+  else{if(wizard==Wizard::Joining)WiFi.disconnect(false,false);finishWizard();}
+  return;
+ }
+ if(wizard==Wizard::Results){
+  if(y>=76&&y<246&&x>=49&&x<311&&(y-76)%34<30){
+   const unsigned i=scanPage*5+(y-76)/34;if(i>=scanCount)return;
+   chosenName=scanNets[i].name;chosenLocked=scanNets[i].locked;chosenSlot=0;
+   for(unsigned j=0;j<5;j++)if(wifiSsid[j]==chosenName){chosenSlot=j+1;break;}
+   if(!chosenSlot)for(unsigned j=0;j<5;j++)if(wifiSsid[j].isEmpty()){chosenSlot=j+1;break;}
+   clearKey();keyPage=0;keyUpper=false;wizardMessage="";wizard=chosenSlot?Wizard::Password:Wizard::Replace;
+  }else if(y>=260&&y<294){
+   if(x>=64&&x<124&&scanPage)scanPage--;
+   else if(x>=126&&x<234)startWizard(now);
+   else if(x>=236&&x<296&&(scanPage+1)*5<scanCount)scanPage++;
+  }
+ }else if(wizard==Wizard::Replace&&x>=54&&x<306&&y>=88&&y<252&&(y-88)%41<34){
+  chosenSlot=2+(y-88)/41;wizard=Wizard::Password;
+ }else if(wizard==Wizard::Password){
+  auto hit=TouchWiFi::keyboard(x,y,keyPage,keyUpper);
+  switch(hit.kind){
+  case TouchWiFi::Hit::Key: if(keyLen<64){keyPass[keyLen++]=hit.value;keyPass[keyLen]=0;wizardMessage="";} break;
+  case TouchWiFi::Hit::Page:keyPage=(keyPage+1)%3; break;
+  case TouchWiFi::Hit::Case:keyUpper=!keyUpper; break;
+  case TouchWiFi::Hit::Erase:if(keyLen)keyPass[--keyLen]=0;break;
+  case TouchWiFi::Hit::Show:keyShow=!keyShow;break;
+  case TouchWiFi::Hit::Join:
+   if(chosenLocked&&!TouchWiFi::validPassword(keyPass)){wizardMessage="USE 8-63 CHARS OR 64 HEX";break;}
+   if(!chosenLocked)clearKey();
+   joinWizard(now);break;
+  default:break;
+  }
+ }
+ lastQuickDraw=0;
 }
 void showWiFiPicker(){
  scene.radialBackground(0x060d17,0x163342,1.f);
@@ -572,8 +804,10 @@ void showWiFiPicker(){
   scene.setTextColor(white);scene.setTextSize(1,1);scene.setCursor(81,y+12);scene.print(name);
   Dial::centered(scene,live?"CONNECTED":busy?"CONNECTING":"TAP TO JOIN",253,y+12,1,1,live?mint:soft);
  }
- scene.fillRoundRect(73,WiFiPanel::setupY,214,WiFiPanel::setupH,12,Dial::c565(0x145047));
- Dial::centered(scene,"ADD / EDIT NETWORK",180,WiFiPanel::setupY+14,1,2,white);
+ scene.fillRoundRect(65,WiFiPanel::setupY,111,WiFiPanel::setupH,10,Dial::c565(0x145047));
+ scene.fillRoundRect(184,WiFiPanel::setupY,111,WiFiPanel::setupH,10,Dial::c565(0x203f50));
+ Dial::centered(scene,"SEARCH",120,276,1,2,mint);
+ Dial::centered(scene,"PHONE SETUP",239,276,1,1,white);
  Dial::centered(scene,"BACK",180,311,1,2,soft);
  scene.flush();
 }
@@ -626,7 +860,11 @@ void loop(){
     if(voiceStartup.usable())MayloVoice::suspend();
    }else if(quickOpen){
     if(!quickRestartAt){
-     if(event==TouchGesture::OpenSetup)openFullSetup(now);
+     if(wizard!=Wizard::Off){
+      if(event==TouchGesture::Next&&gesture.maxMove<=24)wizardTap(gesture.x0,gesture.y0,now);
+      else if(event==TouchGesture::CloseQuick&&wizard!=Wizard::Saved){if(wizard==Wizard::Joining)WiFi.disconnect(false,false);finishWizard();}
+     }
+     else if(event==TouchGesture::OpenSetup)openFullSetup(now);
      else if(event==TouchGesture::CloseQuick){
       if(pickerOpen){pickerOpen=false;lastQuickDraw=0;}else closeQuickSettings(now);
      }
@@ -635,6 +873,7 @@ void loop(){
        const int selection=WiFiPanel::hit(gesture.x0,gesture.y0,wifiSavedMask());
        if(selection==WiFiPanel::back){pickerOpen=false;lastQuickDraw=0;}
        else if(selection==WiFiPanel::setup)openFullSetup(now);
+       else if(selection==WiFiPanel::search)startWizard(now);
        else if(selection>0){requestedSlot.store(unsigned(selection));pickerSelections++;lastQuickDraw=0;}
       }else switch(QuickPanel::hit(gesture.x0,gesture.y0)){
        case QuickPanel::Action::Voice:toggleQuickVoice(now);break;
@@ -696,10 +935,11 @@ void loop(){
  }
  voiceStartup.tick(renderedFirstFace&&!paused&&!gesture.down&&!quickOpen&&!portalStarting&&!portal.active());
  if(quickOpen){
+  if(wizard!=Wizard::Off)wizardTick(now);
   if(quickRestartAt&&int32_t(now-quickRestartAt)>=0){Serial.flush();ESP.restart();}
   if(idlePower.poll(now,gesture.down||quickRestartAt!=0))analogWrite(BACKLIGHT,0);
   if(idlePower.sleeping){delay(20);return;}
-  if(lastQuickDraw==0||now-lastQuickDraw>=220){lastQuickDraw=now;if(pickerOpen)showWiFiPicker();else showQuickSettings();}
+  if(lastQuickDraw==0||now-lastQuickDraw>=220){lastQuickDraw=now;if(wizard!=Wizard::Off)showWizard();else if(pickerOpen)showWiFiPicker();else showQuickSettings();}
   delay(5);return;
  }
  if(portalStarting||portal.active()){
@@ -769,9 +1009,9 @@ void loop(){
    if(voiceFocus)return voiceStatus;
    if(!configured)return "DEMO / QUOTA LEFT";
    if(WiFi.status()!=WL_CONNECTED)return "WIFI OFFLINE";
-   if(!snap.fetched||age>=900)return "RELAY OFFLINE";
-   if(age>300)return "LAST READING";
+   if(!snap.fetched||age>=900)return quotaLinkLabel();
    if(snap.demo)return "DEMO / QUOTA LEFT";
+   if(age>300)return "LAST READING";
    if(face<3&&readings[face].first.pct<0&&readings[face].second.pct<0)return "NO PROVIDER DATA";
    return "LIVE / QUOTA LEFT";
   };
@@ -806,10 +1046,21 @@ void loop(){
     else snprintf(buf,sizeof buf,"%s",statusFor(face));
     if(serverPanel){
      Dial::centered(scene,buf,180,between(301,193),1,1,muted);
-     Dial::centered(scene,"READ-ONLY MONITOR",180,229,1,1,muted);
-     scene.fillRoundRect(104,287,152,25,10,Dial::c565(0x555af2));
-     Dial::centered(scene,WiFi.status()!=WL_CONNECTED?"WIFI OFFLINE":
-        refreshTappedAt&&now-refreshTappedAt<2500?"REFRESH REQUESTED":"REFRESH",180,295,1,1,white);
+     const int offset=int(140*(1.f-reveal));
+     if(208+offset<=320)Dial::centered(scene,"ACTIONS / DEMO",180,208+offset,1,1,muted);
+     auto tile=[&](int x,int y,const char* label,uint16_t ink){
+      y+=offset;if(y>292)return;
+      scene.fillRoundRect(x,y,101,27,8,Dial::c565(0x332851));
+      Dial::centered(scene,label,x+50,y+9,1,1,ink);
+     };
+     const auto disabled=Dial::c565(0xb7a9cc);
+     tile(75,221,"RESTART",disabled); tile(184,221,"POWER OFF",disabled);
+     tile(75,254,"SERVICES",disabled);tile(184,254,"BACKUP",disabled);
+     if(287+offset<=302){
+      scene.fillRoundRect(104,287+offset,152,25,10,Dial::c565(0x555af2));
+      Dial::centered(scene,WiFi.status()!=WL_CONNECTED?"WIFI OFFLINE":
+       refreshTappedAt&&now-refreshTappedAt<2500?"REFRESH REQUESTED":"REFRESH",180,295+offset,1,1,white);
+     }
      if(reveal>=0.99f)Dial::centered(scene,"SWIPE UP TO CLOSE",180,321,1,1,muted);
     }else{
      Dial::indicators(scene,4,providerMask,287,statusInk,Dial::c565(0x41336b),healthEnabled);

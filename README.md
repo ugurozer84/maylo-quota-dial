@@ -25,6 +25,8 @@ The setup tool generates a dedicated relay token, keeps it in a mode-0600 file, 
 
 The included relay is HTTP on a trusted private LAN. Do not expose its port or the portable browser to the internet or an untrusted Wi-Fi network. No release assets contain saved network names, credentials, binaries, display-vendor firmware, or speech-model assets.
 
+For an **optional DFR1221 remote relay**, put your authenticated feed behind an HTTPS gateway you control. Copy [the example](MayloQuotaDial/LocalRemote.example.h) to the Git-ignored `MayloQuotaDial/LocalRemote.h`; set your own full HTTPS feed URL, separate relay token and PEM trust anchor, then enable it. The default build has no remote destination. The device validates the TLS certificate and hostname and never follows redirects. Do not put upstream provider credentials in the sketch. Anyone with access to a compiled custom binary may be able to recover its relay token; do not redistribute that binary.
+
 ## 2A. Build for DFR1221
 
 Download the official DFR1221 demo archive from [DFRobot's device documentation](https://wiki.dfrobot.com/dfr1221/docs/22516) and generate the panel initialization locally:
@@ -38,9 +40,9 @@ arduino-cli compile --fqbn 'esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoo
 
 Use a confirmed USB port and the matching board profile in Arduino IDE to upload. These are source files, not pre-flashed binaries. On first boot, hold 10 seconds to open the temporary password-protected setup Wi-Fi; join it and open `http://192.168.4.1`. Enter your trusted WPA2/WPA3 2.4 GHz Wi-Fi and local relay details. You can also provision with `python3 relay/setup_local.py --provision PORT`. Use a fresh or explicitly backed-up board; preserve its original partition layout when upgrading an existing customized device.
 
-- Swipe down → **Wi-Fi** lists up to five saved networks. Tap a network to attempt it without entering setup; unavailable profiles fall back automatically. **Add / Edit Network** enters the portal explicitly. Only the protected primary network can send the local relay token.
+- Swipe down → **Wi-Fi** lists up to five saved networks. Tap a network to attempt it without entering setup; unavailable profiles fall back automatically. **Search** lists nearby networks; use the touch keyboard to join and save a backup profile without a second device. Use **Phone setup** to set the trusted primary network and relay details. The temporary portal retains an independently generated per-device password; read it on the display and do not share it. Only the protected primary network can send the LAN relay token.
 - Swipe left/right between enabled pages; hold 3 seconds to pause or resume auto-rotation. Locked manual navigation remains available. The screen idles after ten minutes and wakes on touch.
-- Enable optional health in the portal. The page follows the enabled provider faces and precedes the AI-only overview, which is shown when at least two providers are enabled. Health details offer read-only refresh, not server management.
+- Enable optional health in the portal. The page follows the enabled provider faces and precedes the AI-only overview, which is shown when at least two providers are enabled. Tap the health face to slide open its details. Refresh is read-only; management tiles are illustrative only. **Refresh Stats** is also available from quick settings, with connection diagnostics.
 - [Offline voice](voice/README.md) needs the separate DFR1221 speech build and explicit opt-in. No audio uploads or inference charges.
 
 ## 2B. Build for generic ESP32
