@@ -1,10 +1,26 @@
 # Maylo Quota Dial
 
-A small, read-only dashboard for Gemini, Claude, OpenAI and optional server health. It consumes a [neutral JSON feed](docs/protocol.md); no AI account, provider key, agent service or model call is required for the demo.
+**Know how much AI capacity you have left, at a glance.**
 
-[🇹🇷 Türkçe](docs/README.tr.md) · [Feed / interoperability](docs/protocol.md) · [Offline voice](voice/README.md)
+A free, open-source, read-only dashboard for Gemini, Claude, OpenAI and optional server health. Make an ESP32 your personal AI quota display, or use a password-protected dashboard on your local network.
 
-![Mock round-display preview](docs/faces.png)
+[Try the interactive demo](https://ugurozer84.github.io/maylo-quota-dial/) · [Türkçe](docs/README.tr.md) · [JSON feed specification](docs/protocol.md) · [Offline voice](voice/README.md)
+
+![Simulated round-display preview rendered from the project](docs/faces.png)
+
+*Project-rendered mock preview, not a photograph of connected hardware.*
+
+### Try it without a device
+
+Open the [interactive browser demo](https://ugurozer84.github.io/maylo-quota-dial/) or open `docs/index.html` from a local clone. Switch between provider views, explore sample quota windows and simulate unavailable data. Everything is synthetic and runs entirely in the browser: **no login, account, API key, backend requests or paid model calls**.
+
+### What it offers
+
+- At-a-glance provider quotas, reset countdowns and optional server health.
+- Native round touch UI, saved Wi-Fi profiles and animations on DFRobot DFR1221.
+- Portable ESP32 browser dashboard without a screen.
+- Provider-neutral JSON, read-only LAN relay, optional on-device voice.
+- MIT-licensed source. Real quotas require a separate authorized exporter; this project does not retrieve provider entitlements or bypass limits.
 
 ## Pick a board profile
 

@@ -1,6 +1,18 @@
 # Maylo Quota Dial
 
-Gemini, Claude, OpenAI kotaları ve isteğe bağlı sunucu sağlığı için salt okunur ekran. [Standart JSON veri sözleşmesi](protocol.md) sayesinde özel bir ajan, servis ya da API anahtarı gerekmez. Demo gerçek kota göstermez.
+**Yapay zekâ kullanım kotanı tek bakışta gör.**
+
+Gemini, Claude, OpenAI kotaları ve isteğe bağlı sunucu sağlığı için ücretsiz, açık kaynak, salt okunur bir gösterge. ESP32 donanımıyla ya da yerel ağdaki parola korumalı tarayıcı paneliyle kullanılabilir.
+
+[Tarayıcı demosunu aç](https://ugurozer84.github.io/maylo-quota-dial/?lang=tr) · [English](../README.md) · [JSON veri sözleşmesi](protocol.md)
+
+![Projeden üretilen yuvarlak ekran önizlemesi](faces.png)
+
+*Bu görsel simülasyondan üretilmiştir; fiziksel cihaz fotoğrafı değildir.*
+
+Demo cihaz, hesap, API anahtarı veya ücretli model çağrısı istemez. Tamamen tarayıcıda çalışır ve yalnızca örnek veri kullanır. Gerçek kotayı göstermek için ayrıca yetkili bir veri aktarıcı gerekir. Cihazdaki yazılımı değiştirmeden deneyebilirsin. Yerelde `docs/index.html` dosyasını açmak da yeterli.
+
+## Desteklenen kartlar
 
 - **DFRobot DFR1221 (ESP32-S3):** animasyonlu yuvarlak dokunmatik ekran ve beş Wi-Fi profili. Aşağı kaydırıp **Wi-Fi**'ye dokununca kayıtlı ağları seçebilirsin; **Search** yakındaki ağları listeler; ekrandaki klavyeyle yedek profil ekleyebilirsin. Ana ağ ve relay için **Phone setup** veya 10 saniye basılı tutma ile geçici portalı aç. Portal parolası cihaz başına üretilir, kayıtlı kalır ve ekranda gösterilir. Sunucu sağlığı, açıksa, AI özetinden hemen önce gelir. Özet en az iki AI sağlayıcısı açıkken görünür. Sunucu sayfasına dokununca ayrıntılar kayarak açılır; yönetim kutuları yalnızca önizlemedir. **Refresh Stats** salt okunur güncelleme isteği gönderir.
 - **Genel ESP32:** [taşınabilir örnek](../examples/MayloQuotaPortable/MayloQuotaPortable.ino) kartın IP adresi üzerinden parola korumalı yerel panel sunar. Ekran gerekmez. Örnek SPI ILI9341 profili ayrıca fiziksel LCD'ye çizebilir; başka ekranlar için pin ve sürücü uyarlaması gerekir. ESP8266 desteklenmez.
